@@ -147,11 +147,10 @@ class Panel extends StatelessWidget {
   final Color? color;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: color ?? Theme.of(context).colorScheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(16),
-    ),
+  Widget build(BuildContext context) => Material(
+    color: color ?? Theme.of(context).colorScheme.surfaceContainerLow,
+    borderRadius: BorderRadius.circular(16),
+    clipBehavior: Clip.antiAlias,
     child: Padding(padding: padding, child: child),
   );
 }

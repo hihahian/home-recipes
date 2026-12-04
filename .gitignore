@@ -11,3 +11,6 @@ android/key.properties
 *.keystore
 *.log
 *.iml
+.codex-attachments/
+.release-signing/
+android/.kotlin/

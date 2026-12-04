@@ -82,14 +82,18 @@ class RecipeStep {
     if (weightStepId != null) 'weightStepId': weightStepId,
   };
 
-  RecipeStep duplicate() => RecipeStep.fromJson({...toJson(), 'id': newId()});
+  RecipeStep duplicate({bool detachWeight = false}) => RecipeStep.fromJson({
+    ...toJson(),
+    'id': newId(),
+    if (detachWeight) 'weightStepId': null,
+  });
 
   Iterable<String> get details sync* {
     if (equipment.isNotEmpty) yield equipment;
     if (heat.isNotEmpty) yield heat;
     if (minutes != null) yield '$minutes 分钟';
     if (waterTemperature != null) yield '$waterTemperature °C';
-    if (ratio != null) yield '蛋液重量 × ${numberText(ratio!)}';
+    if (ratio != null) yield '称得重量 × ${numberText(ratio!)}';
   }
 }
 
@@ -184,14 +188,63 @@ class Tastes {
 
   Json toJson() => {'servings': servings, 'likes': likes, 'avoids': avoids};
 
-  bool accepts(Recipe recipe) {
-    final content = [
-      recipe.name,
-      ...recipe.ingredients,
-      ...recipe.tags,
-    ].join(' ').toLowerCase();
-    return avoids.every((word) => !content.contains(word.toLowerCase()));
-  }
+  bool accepts(Recipe recipe) => matchingAvoidances(recipe, avoids).isEmpty;
+}
+
+class HouseholdMember {
+  const HouseholdMember({
+    required this.id,
+    required this.name,
+    this.atHome = true,
+    this.avoids = const [],
+  });
+
+  final String id, name;
+  final bool atHome;
+  final List<String> avoids;
+
+  factory HouseholdMember.fromJson(String id, Json data) => HouseholdMember(
+    id: id,
+    name: data['name'] as String,
+    atHome: data['atHome'] as bool? ?? true,
+    avoids: List<String>.from(data['avoids'] as List? ?? []),
+  );
+
+  Json toJson() => {'name': name, 'atHome': atHome, 'avoids': avoids};
+
+  HouseholdMember withPresence(bool value) =>
+      HouseholdMember(id: id, name: name, avoids: avoids, atHome: value);
+}
+
+List<String> matchingAvoidances(Recipe recipe, Iterable<String> avoid) {
+  final content = [
+    recipe.name,
+    ...recipe.ingredients,
+    ...recipe.tags,
+    ...recipe.steps.map((step) => step.instruction),
+  ].join(' ').toLowerCase();
+  return avoid
+      .where((word) {
+        final normalized = word.trim().toLowerCase();
+        return normalized.isNotEmpty && content.contains(normalized);
+      })
+      .toSet()
+      .toList();
+}
+
+List<String> householdWarnings(
+  Recipe recipe,
+  Tastes tastes,
+  Iterable<HouseholdMember> members,
+) {
+  final house = matchingAvoidances(recipe, tastes.avoids);
+  return [
+    if (house.isNotEmpty) '全家忌口 ${house.join('、')}',
+    for (final member in members.where((member) => member.atHome))
+      if (matchingAvoidances(recipe, member.avoids) case final items
+          when items.isNotEmpty)
+        '${member.name} 忌口 ${items.join('、')}',
+  ];
 }
 
 String dateKey(DateTime date) =>
@@ -276,6 +329,10 @@ class Snapshot {
             Meal.fromJson(original.substring(5), data);
           }
           if (original == 'tastes') Tastes.fromJson(data);
+          if (original.startsWith('member/')) {
+            HouseholdMember.fromJson(original.substring(7), data);
+          }
+          if (original.startsWith('step-preset/')) RecipeStep.fromJson(data);
           if (original.startsWith('favorite/') && data['value'] is! bool) {
             throw const FormatException('收藏数据无效');
           }

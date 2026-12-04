@@ -13,7 +13,7 @@ import 'sync.dart';
 class RecipeStore extends ChangeNotifier {
   static const _localKey = 'home-recipes.workspace.v1';
   static const _connectionKey = 'home-recipes.webdav.v1';
-  final _storage = SharedPreferencesAsync();
+  late final _storage = SharedPreferencesAsync();
   final _secure = const FlutterSecureStorage();
   final _client = http.Client();
   late final _dav = DavSync(_client);
@@ -26,6 +26,7 @@ class RecipeStore extends ChangeNotifier {
   DavAccount? account;
   DateTime? lastSync;
   String? syncError;
+  List<String> davDiagnostics = const [];
   bool syncing = false;
   bool _disposed = false;
 
@@ -33,6 +34,24 @@ class RecipeStore extends ChangeNotifier {
     final data = _snapshot.records['tastes']?.data;
     return data == null ? const Tastes() : Tastes.fromJson(data);
   }
+
+  List<HouseholdMember> get members => _snapshot.records.entries
+      .where(
+        (entry) => entry.key.startsWith('member/') && entry.value.data != null,
+      )
+      .map(
+        (entry) =>
+            HouseholdMember.fromJson(entry.key.substring(7), entry.value.data!),
+      )
+      .toList();
+
+  List<RecipeStep> get stepPresets => _snapshot.records.entries
+      .where(
+        (entry) =>
+            entry.key.startsWith('step-preset/') && entry.value.data != null,
+      )
+      .map((entry) => RecipeStep.fromJson(entry.value.data!))
+      .toList();
 
   List<Recipe> get recipes => [
     ..._snapshot.records.entries
@@ -149,6 +168,29 @@ class RecipeStore extends ChangeNotifier {
       _mutate((snapshot) => snapshot.set('meal/${meal.date}', meal.toJson()));
   Future<void> saveTastes(Tastes tastes) =>
       _mutate((snapshot) => snapshot.set('tastes', tastes.toJson()));
+  Future<void> saveMember(HouseholdMember member) => _mutate(
+    (snapshot) => snapshot.set('member/${member.id}', member.toJson()),
+  );
+  Future<void> removeMember(String id) =>
+      _mutate((snapshot) => snapshot.set('member/$id', null));
+  Future<void> saveStepPreset(RecipeStep step) {
+    final preset = step.duplicate(detachWeight: true);
+    return _mutate(
+      (snapshot) => snapshot.set('step-preset/${preset.id}', preset.toJson()),
+    );
+  }
+
+  Future<void> removeStepPreset(String id) =>
+      _mutate((snapshot) => snapshot.set('step-preset/$id', null));
+  Future<void> setMemberPresence(String id, bool atHome) => _mutate((snapshot) {
+    final key = 'member/$id';
+    final member = snapshot.records[key]?.data;
+    if (member == null) return snapshot;
+    return snapshot.set(
+      key,
+      HouseholdMember.fromJson(id, member).withPresence(atHome).toJson(),
+    );
+  });
   Future<void> toggleFavorite(String id) => _mutate(
     (snapshot) =>
         snapshot.set('favorite/$id', {'value': !favorites.contains(id)}),
@@ -165,7 +207,12 @@ class RecipeStore extends ChangeNotifier {
 
   Future<void> connect(DavAccount config, {required bool remember}) =>
       _serial(() async {
-        await _dav.probe(config);
+        try {
+          davDiagnostics = await _dav.probe(config);
+        } on DavException catch (error) {
+          davDiagnostics = error.diagnostics;
+          rethrow;
+        }
         if (remember) {
           await _secure.write(
             key: _connectionKey,
@@ -187,6 +234,7 @@ class RecipeStore extends ChangeNotifier {
     _poll = null;
     account = null;
     syncError = null;
+    davDiagnostics = const [];
     _notify();
   });
 
@@ -222,6 +270,9 @@ class RecipeStore extends ChangeNotifier {
         if (hasPending) _schedule();
       });
     } catch (error) {
+      if (error is DavException && error.diagnostics.isNotEmpty) {
+        davDiagnostics = error.diagnostics;
+      }
       syncError = error is DavException
           ? error.message
           : '本地暂时无法保存同步结果，请检查可用空间后重试。';

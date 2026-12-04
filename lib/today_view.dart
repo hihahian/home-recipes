@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'cook_view.dart';
 import 'domain.dart';
+import 'nutrition_view.dart';
 import 'store.dart';
 import 'ui.dart';
 
@@ -23,18 +24,37 @@ class _TodayViewState extends State<TodayView> {
   RecipeStore get _store => widget.store;
   String get _date => dateKey(_day);
   Meal? get _meal => _drafts[_date] ?? _store.meal(_date);
+  List<HouseholdMember> get _atHome =>
+      _store.members.where((member) => member.atHome).toList();
   int get _servings =>
-      _headcounts[_date] ?? _meal?.servings ?? _store.tastes.servings;
+      _headcounts[_date] ??
+      _meal?.servings ??
+      (_atHome.isEmpty ? _store.tastes.servings : _atHome.length.clamp(1, 30));
 
-  List<Recipe> _rank({Course? course, Set<String> exclude = const {}}) =>
-      rankRecipes(
-        recipes: _store.recipes,
-        tastes: _store.tastes,
-        favorites: _store.favorites,
-        servings: _servings,
-        course: course,
-        exclude: exclude,
-      );
+  List<String> _warnings(Recipe recipe) =>
+      householdWarnings(recipe, _store.tastes, _atHome);
+
+  List<Recipe> _rank({
+    Course? course,
+    Set<String> exclude = const {},
+    bool manual = false,
+  }) {
+    final tastes = _store.tastes;
+    final available = rankRecipes(
+      recipes: _store.recipes,
+      tastes: Tastes(likes: tastes.likes),
+      favorites: _store.favorites,
+      servings: _servings,
+      course: course,
+      exclude: exclude,
+    );
+    final safe = <Recipe>[];
+    final flagged = <Recipe>[];
+    for (final recipe in available) {
+      (_warnings(recipe).isEmpty ? safe : flagged).add(recipe);
+    }
+    return manual ? [...safe, ...flagged] : safe;
+  }
 
   void _choose(Recipe recipe) {
     final suggestions = <String>[];
@@ -63,7 +83,12 @@ class _TodayViewState extends State<TodayView> {
   }
 
   Future<void> _pickAnchor() async {
-    final choice = await pickRecipe(context, '选今天想吃的菜', _rank());
+    final choice = await pickRecipe(
+      context,
+      '选今天想吃的菜',
+      _rank(manual: true),
+      warnings: _warnings,
+    );
     if (choice != null && mounted) _choose(choice);
   }
 
@@ -72,14 +97,15 @@ class _TodayViewState extends State<TodayView> {
     final excluded = {meal.anchor, ...meal.sides};
     final sameCourse = current == null
         ? <Recipe>[]
-        : _rank(course: current.course, exclude: excluded);
+        : _rank(course: current.course, exclude: excluded, manual: true);
     final others = _rank(
       exclude: {...excluded, ...sameCourse.map((recipe) => recipe.id)},
+      manual: true,
     );
     final choice = await pickRecipe(context, '换一道搭配', [
       ...sameCourse,
       ...others,
-    ]);
+    ], warnings: _warnings);
     if (choice != null && mounted) {
       setState(() => _drafts[meal.date] = meal.withSide(index, choice.id));
     }
@@ -89,7 +115,8 @@ class _TodayViewState extends State<TodayView> {
     final choice = await pickRecipe(
       context,
       '加一道搭配',
-      _rank(exclude: {meal.anchor, ...meal.sides}),
+      _rank(exclude: {meal.anchor, ...meal.sides}, manual: true),
+      warnings: _warnings,
     );
     if (choice != null && mounted) {
       setState(
@@ -257,11 +284,10 @@ class _TodayViewState extends State<TodayView> {
                       icon: const Icon(Icons.add),
                       label: const Text('用这道菜搭配'),
                     ),
-                  if (recipe != null)
-                    OutlinedButton(
-                      onPressed: _pickAnchor,
-                      child: const Text('挑别的菜'),
-                    ),
+                  OutlinedButton(
+                    onPressed: _pickAnchor,
+                    child: Text(recipe == null ? '查看忌口提示' : '挑别的菜'),
+                  ),
                   if (recipe == null)
                     FilledButton(
                       onPressed: widget.browse,
@@ -312,6 +338,8 @@ class _TodayViewState extends State<TodayView> {
               ),
               const SizedBox(height: 7),
               Text(chosen?.summary ?? '请重新选择这顿饭的第一道菜。'),
+              if (chosen != null && _warnings(chosen).isNotEmpty)
+                _WarningLabel(_warnings(chosen)),
               const SizedBox(height: 14),
               Wrap(
                 runSpacing: 8,
@@ -361,7 +389,14 @@ class _TodayViewState extends State<TodayView> {
       contentPadding: const EdgeInsets.symmetric(horizontal: 2),
       leading: DishIcon(side?.course ?? Course.main),
       title: Text(side?.name ?? '已删除的菜谱'),
-      subtitle: Text(side?.summary ?? '可换成另一道菜'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(side?.summary ?? '可换成另一道菜'),
+          if (side != null && _warnings(side).isNotEmpty)
+            _WarningLabel(_warnings(side)),
+        ],
+      ),
       onTap: side == null
           ? null
           : () => openCooking(context, side, store: _store),
@@ -391,58 +426,83 @@ class _TodayViewState extends State<TodayView> {
 
   Widget _mealSettings(Meal? meal) {
     final isDraft = _drafts.containsKey(_date);
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('这顿饭', style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
+    final ids = meal == null ? const <String>[] : [meal.anchor, ...meal.sides];
+    final recipes = ids.map(_store.recipe).whereType<Recipe>().toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('用餐人数'),
-              IconButton.outlined(
-                tooltip: '减少人数',
-                icon: const Icon(Icons.remove),
-                onPressed: _servings > 1
-                    ? () => _changeServings(_servings - 1)
-                    : null,
+              Text('这顿饭', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text('用餐人数'),
+                  IconButton.outlined(
+                    tooltip: '减少人数',
+                    icon: const Icon(Icons.remove),
+                    onPressed: _servings > 1
+                        ? () => _changeServings(_servings - 1)
+                        : null,
+                  ),
+                  Text(
+                    '$_servings 人',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  IconButton.outlined(
+                    tooltip: '增加人数',
+                    icon: const Icon(Icons.add),
+                    onPressed: _servings < 30
+                        ? () => _changeServings(_servings + 1)
+                        : null,
+                  ),
+                ],
               ),
-              Text(
-                '$_servings 人',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              IconButton.outlined(
-                tooltip: '增加人数',
-                icon: const Icon(Icons.add),
-                onPressed: _servings < 30
-                    ? () => _changeServings(_servings + 1)
-                    : null,
-              ),
+              if (_store.tastes.avoids.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text('避开 ${_store.tastes.avoids.join('、')}'),
+              ],
+              if (_store.members.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _atHome.isEmpty
+                      ? '当前没有标记在家用餐的成员'
+                      : '在家用餐 ${_atHome.map((m) => m.name).join('、')}',
+                ),
+              ],
+              if (meal != null) ...[
+                const SizedBox(height: 18),
+                FilledButton.icon(
+                  onPressed: !isDraft || _saving ? null : () => _save(meal),
+                  icon: Icon(
+                    isDraft ? Icons.calendar_today_outlined : Icons.check,
+                  ),
+                  label: Text(
+                    _saving
+                        ? '正在保存'
+                        : isDraft
+                        ? '保存到当天'
+                        : '已保存到当天',
+                  ),
+                ),
+              ],
             ],
           ),
-          if (_store.tastes.avoids.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text('避开 ${_store.tastes.avoids.join('、')}'),
-          ],
-          if (meal != null) ...[
-            const SizedBox(height: 18),
-            FilledButton.icon(
-              onPressed: !isDraft || _saving ? null : () => _save(meal),
-              icon: Icon(isDraft ? Icons.calendar_today_outlined : Icons.check),
-              label: Text(
-                _saving
-                    ? '正在保存'
-                    : isDraft
-                    ? '保存到当天'
-                    : '已保存到当天',
-              ),
-            ),
-          ],
+        ),
+        if (meal != null) ...[
+          const SizedBox(height: 16),
+          NutritionPanel(
+            recipes: recipes,
+            servings: _servings,
+            missingDishes: ids.length - recipes.length,
+          ),
         ],
-      ),
+      ],
     );
   }
 }
@@ -450,20 +510,27 @@ class _TodayViewState extends State<TodayView> {
 Future<Recipe?> pickRecipe(
   BuildContext context,
   String title,
-  List<Recipe> recipes,
-) => showModalBottomSheet<Recipe>(
+  List<Recipe> recipes, {
+  List<String> Function(Recipe)? warnings,
+}) => showModalBottomSheet<Recipe>(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
   showDragHandle: true,
   constraints: const BoxConstraints(maxWidth: 640),
-  builder: (_) => _RecipePicker(title: title, recipes: recipes),
+  builder: (_) =>
+      _RecipePicker(title: title, recipes: recipes, warnings: warnings),
 );
 
 class _RecipePicker extends StatefulWidget {
-  const _RecipePicker({required this.title, required this.recipes});
+  const _RecipePicker({
+    required this.title,
+    required this.recipes,
+    this.warnings,
+  });
   final String title;
   final List<Recipe> recipes;
+  final List<String> Function(Recipe)? warnings;
 
   @override
   State<_RecipePicker> createState() => _RecipePickerState();
@@ -516,11 +583,30 @@ class _RecipePickerState extends State<_RecipePicker> {
                       itemCount: matches.length,
                       itemBuilder: (context, index) {
                         final item = matches[index];
+                        final warnings =
+                            widget.warnings?.call(item) ?? const [];
                         return ListTile(
                           leading: DishIcon(item.course),
                           title: Text(item.name),
-                          subtitle: Text(item.summary),
-                          onTap: () => Navigator.pop(context, item),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(item.summary),
+                              if (warnings.isNotEmpty) _WarningLabel(warnings),
+                            ],
+                          ),
+                          onTap: () async {
+                            if (warnings.isNotEmpty &&
+                                !await confirm(
+                                  context,
+                                  '这道菜有忌口提醒',
+                                  warnings.join('\n'),
+                                  '仍选择',
+                                )) {
+                              return;
+                            }
+                            if (context.mounted) Navigator.pop(context, item);
+                          },
                         );
                       },
                     ),
@@ -530,4 +616,15 @@ class _RecipePickerState extends State<_RecipePicker> {
       ),
     );
   }
+}
+
+class _WarningLabel extends StatelessWidget {
+  const _WarningLabel(this.warnings);
+  final List<String> warnings;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    warnings.join('；'),
+    style: TextStyle(color: Theme.of(context).colorScheme.error),
+  );
 }

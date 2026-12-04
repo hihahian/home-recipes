@@ -99,6 +99,140 @@ void main() {
     expect(resolved.sameRevisions(server), isTrue);
   });
 
+  test('坚果云原样发送无引号 ETag，拒绝过期条件写入', () async {
+    final nutstore = DavAccount(
+      directory: 'https://dav.jianguoyun.com/dav/recipes',
+      user: 'test',
+      password: 'test',
+    );
+    var version = 0;
+    var body = '';
+    var realWrites = 0;
+    final client = MockClient((request) async {
+      if (request.url == nutstore.document) {
+        if (request.method == 'GET') {
+          return http.Response(
+            jsonEncode(const Snapshot().toJson()),
+            200,
+            headers: {'etag': 'raw-v20'},
+          );
+        }
+        expect(request.method, 'PUT');
+        expect(request.headers['if-match'], 'raw-v20');
+        realWrites++;
+        return http.Response('', 204);
+      }
+      expect(request.url.path, contains('home-recipes-check-'));
+      switch (request.method) {
+        case 'PUT':
+          final create = request.headers['if-none-match'] == '*';
+          if (create
+              ? version != 0
+              : request.headers['if-match'] != 'raw-v$version') {
+            return http.Response('', 412);
+          }
+          body = request.body;
+          version++;
+          return http.Response('', 201, headers: {'etag': 'raw-v$version'});
+        case 'GET':
+          return http.Response(body, 200, headers: {'etag': 'raw-v$version'});
+        case 'HEAD':
+          return http.Response('', 200, headers: {'etag': 'raw-v$version'});
+        case 'PROPFIND':
+          return http.Response(_propertyXml(request.url, 'raw-v$version'), 207);
+        case 'DELETE':
+          return http.Response('', 204);
+        default:
+          fail('Unexpected method ${request.method}');
+      }
+    });
+    final sync = DavSync(client);
+    final report = await sync.probe(nutstore);
+    expect(
+      report.any((line) => line.startsWith('PROPFIND DAV:getetag：坚果云无引号')),
+      isTrue,
+    );
+    expect(
+      report.any((line) => line.contains('已过期的 If-Match）：HTTP 412')),
+      isTrue,
+    );
+    await sync.exchange(
+      account: nutstore,
+      base: const Snapshot(),
+      local: const Snapshot().set(veggie, saved),
+    );
+    expect(realWrites, 1);
+  });
+
+  test('GET 无 ETag 时，只合并用 PROPFIND 版本约束后读取的正文', () async {
+    final concurrent = const Snapshot().set(tofu, saved);
+    var writes = 0;
+    final client = MockClient((request) async {
+      switch (request.method) {
+        case 'GET':
+          final condition = request.headers['if-match'];
+          if (condition == null) {
+            return http.Response(jsonEncode(const Snapshot().toJson()), 200);
+          }
+          if (condition != '"new"') return http.Response('', 412);
+          return http.Response(jsonEncode(concurrent.toJson()), 200);
+        case 'HEAD':
+          return http.Response('', 200, headers: {'etag': 'W/"weak"'});
+        case 'PROPFIND':
+          expect(request.headers['depth'], '0');
+          return http.Response(_propertyXml(account.document, '"new"'), 207);
+        case 'PUT':
+          expect(request.headers['if-match'], '"new"');
+          expect(
+            Snapshot.fromJson(jsonDecode(request.body) as Json).records.keys,
+            containsAll([tofu, veggie]),
+          );
+          writes++;
+          return http.Response('', 204);
+        default:
+          fail('Unexpected method ${request.method}');
+      }
+    });
+    await DavSync(client).exchange(
+      account: account,
+      base: const Snapshot(),
+      local: const Snapshot().set(veggie, saved),
+    );
+    expect(writes, 1);
+  });
+
+  for (final tag in ['"head"', 'W/"weak"']) {
+    test('拒绝在 ETag 为 $tag 且条件 GET 不受支持时写入', () async {
+      final client = MockClient((request) async {
+        switch (request.method) {
+          case 'GET':
+            return http.Response(
+              jsonEncode(const Snapshot().toJson()),
+              200,
+              headers: {'etag': 'W/"weak"'},
+            );
+          case 'HEAD':
+            return http.Response('', 200, headers: {'etag': tag});
+          case 'PROPFIND':
+            return http.Response(
+              _propertyXml(account.document, 'W/"weak"'),
+              207,
+            );
+          default:
+            fail('Unexpected method ${request.method}');
+        }
+      });
+      await expectLater(
+        DavSync(client).exchange(
+          account: account,
+          base: const Snapshot(),
+          local: const Snapshot().set(veggie, saved),
+        ),
+        throwsA(isA<DavException>()),
+      );
+    });
+  }
+
   test('远端版本超前时停止，不用本地数据覆盖', () async {
     var requests = 0;
     final client = MockClient((request) async {
@@ -133,3 +267,15 @@ void main() {
     expect(options.any((recipe) => recipe.name.contains('番茄')), isFalse);
   });
 }
+
+String _propertyXml(Uri resource, String tag) =>
+    '<d:multistatus xmlns:d="DAV:">'
+    '<d:response><d:href>/other.json</d:href><d:propstat>'
+    '<d:prop><d:getetag>"incorrect"</d:getetag></d:prop>'
+    '<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
+    '<d:response><d:href>${resource.path}</d:href>'
+    '<d:propstat><d:prop><d:getetag>"incorrect"</d:getetag></d:prop>'
+    '<d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>'
+    '<d:propstat><d:prop><d:getetag>$tag</d:getetag></d:prop>'
+    '<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
+    '</d:multistatus>';

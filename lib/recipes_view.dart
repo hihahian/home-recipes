@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'cook_view.dart';
 import 'domain.dart';
 import 'editor_view.dart';
+import 'recipe_import_view.dart';
 import 'store.dart';
 import 'ui.dart';
 
@@ -53,16 +54,34 @@ class _RecipesViewState extends State<RecipesView> {
         children: [
           PageHeading(
             '菜谱',
-            trailing: FilledButton.icon(
-              icon: const Icon(Icons.add),
-              label: const Text('新建菜谱'),
-              onPressed: () async {
-                final recipe = await openEditor(context, store);
-                if (recipe != null && context.mounted) {
-                  setState(() => _filter = _RecipeFilter.all);
-                  notice(context, '菜谱已保存');
-                }
-              },
+            trailing: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                  label: const Text('AI 导入'),
+                  onPressed: () async {
+                    final imported = await showRecipeImport(context);
+                    if (imported == null || !context.mounted) return;
+                    final recipe = await openEditor(
+                      context,
+                      store,
+                      imported.draft,
+                      imported.warnings,
+                    );
+                    if (recipe != null && context.mounted) _saved(context);
+                  },
+                ),
+                FilledButton.icon(
+                  icon: const Icon(Icons.add),
+                  label: const Text('新建菜谱'),
+                  onPressed: () async {
+                    final recipe = await openEditor(context, store);
+                    if (recipe != null && context.mounted) _saved(context);
+                  },
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 18),
@@ -94,6 +113,11 @@ class _RecipesViewState extends State<RecipesView> {
         ],
       ),
     );
+  }
+
+  void _saved(BuildContext context) {
+    setState(() => _filter = _RecipeFilter.all);
+    notice(context, '菜谱已保存');
   }
 
   Widget _row(Recipe recipe, bool favorite) => Column(

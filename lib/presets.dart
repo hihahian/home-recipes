@@ -218,31 +218,49 @@ const recipesPreset = <Recipe>[
   ),
 ];
 
-const stepsPreset = [
-  RecipeStep(
-    id: '',
-    title: '称重',
-    instruction: '容器去皮后，称出食材净重。',
-    equipment: '厨房秤',
-    action: StepAction.weigh,
-  ),
-  RecipeStep(
-    id: '',
-    title: '按比例加水',
-    instruction: '按实称重量计算所需水量。',
-    waterTemperature: 40,
-    ratio: 1.5,
-    action: StepAction.water,
-  ),
-  RecipeStep(id: '', title: '撇去浮沫', instruction: '用小勺撇去表面的浮沫。'),
-  RecipeStep(
-    id: '',
-    title: '上锅蒸',
-    instruction: '水开后上锅，盖上锅盖后开始计时。',
-    equipment: '蒸锅',
-    heat: '中小火',
-    action: StepAction.steam,
-  ),
-  RecipeStep(id: '', title: '出锅调味', instruction: '出锅后按用量调味。'),
-  RecipeStep(id: '', title: '上桌', instruction: '装盘，趁温热上桌。'),
-];
+const stepPresets = <String, List<RecipeStep>>{
+  '准备': [
+    RecipeStep(id: '', title: '清洗沥水', instruction: '把食材洗净，沥掉表面水分。'),
+    RecipeStep(id: '', title: '去皮切配', equipment: '刀和砧板'),
+    RecipeStep(
+      id: '',
+      title: '称净重',
+      instruction: '把容器放到秤上去皮，再称食材净重。',
+      equipment: '厨房秤',
+      action: StepAction.weigh,
+    ),
+    RecipeStep(id: '', title: '打散拌匀'),
+    RecipeStep(id: '', title: '腌制', instruction: '用调料拌匀，静置入味。'),
+    RecipeStep(
+      id: '',
+      title: '按比例加水',
+      instruction: '用前一步称到的重量计算加水量。',
+      action: StepAction.water,
+    ),
+    RecipeStep(id: '', title: '撇去浮沫', instruction: '用小勺撇去表面的浮沫。'),
+    RecipeStep(id: '', title: '过筛', equipment: '细筛'),
+  ],
+  '烹调': [
+    RecipeStep(id: '', title: '预热'),
+    RecipeStep(id: '', title: '焯水捞出', instruction: '水开后下锅焯水，再捞出沥干。'),
+    RecipeStep(id: '', title: '热锅翻炒', equipment: '炒锅'),
+    RecipeStep(id: '', title: '两面煎', equipment: '平底锅'),
+    RecipeStep(
+      id: '',
+      title: '上锅蒸',
+      instruction: '水开后放入蒸屉，盖上锅盖加热。',
+      equipment: '蒸锅',
+      action: StepAction.steam,
+    ),
+    RecipeStep(id: '', title: '煮开'),
+    RecipeStep(id: '', title: '小火炖煮', heat: '小火'),
+    RecipeStep(id: '', title: '入炉烘烤', equipment: '烤箱'),
+    RecipeStep(id: '', title: '收汁'),
+  ],
+  '收尾': [
+    RecipeStep(id: '', title: '检查熟度'),
+    RecipeStep(id: '', title: '出锅调味'),
+    RecipeStep(id: '', title: '焖一会儿', instruction: '关火后盖着锅盖静置。'),
+    RecipeStep(id: '', title: '装盘上桌'),
+  ],
+};

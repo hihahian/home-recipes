@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'domain.dart';
+import 'household_view.dart';
+import 'recipe_import_view.dart';
 import 'store.dart';
 import 'sync.dart';
 import 'ui.dart';
@@ -21,6 +23,18 @@ class SettingsView extends StatelessWidget {
         const PageHeading('设置'),
         const SizedBox(height: 22),
         _preferences(context),
+        const SizedBox(height: 16),
+        HouseholdSettings(store: store),
+        const SizedBox(height: 16),
+        Panel(
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('DeepSeek 菜谱导入'),
+            subtitle: const Text('为这台设备设置 API 密钥。'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => showDeepSeekSettings(context),
+          ),
+        ),
         const SizedBox(height: 16),
         _sync(context),
         if (store.conflicts.isNotEmpty) ...[
@@ -84,6 +98,12 @@ class SettingsView extends StatelessWidget {
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ],
+          if (store.davDiagnostics.isNotEmpty)
+            TextButton(
+              onPressed: () =>
+                  _showDavDiagnostics(context, store.davDiagnostics),
+              child: const Text('查看连接诊断'),
+            ),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -157,7 +177,11 @@ class SettingsView extends StatelessWidget {
     final id = record.conflictOf!;
     final name = record.data?['name'];
     if (name is String) return name;
+    if (id.startsWith('step-preset/')) {
+      return record.data?['title'] as String? ?? '我的步骤选项';
+    }
     if (id.startsWith('meal/')) return '${id.substring(5)} 的菜单';
+    if (id.startsWith('member/')) return '家庭成员';
     if (id.startsWith('favorite/')) return '收藏状态';
     if (id.startsWith('recipe/')) {
       return store.recipe(id.substring(7))?.name ?? '已删除的菜谱';
@@ -189,6 +213,18 @@ class SettingsView extends StatelessWidget {
     if (id == 'tastes') {
       final tastes = Tastes.fromJson(data);
       return '${tastes.servings} 人\n喜欢 ${tastes.likes.join('、')}\n避开 ${tastes.avoids.join('、')}';
+    }
+    if (id.startsWith('member/')) {
+      final member = HouseholdMember.fromJson(id.substring(7), data);
+      return '${member.name} · ${member.atHome ? '在家' : '不在家'}\n忌口 ${member.avoids.join('、')}';
+    }
+    if (id.startsWith('step-preset/')) {
+      final step = RecipeStep.fromJson(data);
+      return [
+        step.instruction,
+        ...step.details,
+        step.readyWhen,
+      ].where((value) => value.isNotEmpty).join('\n');
     }
     return data['value'] == true ? '收藏' : '取消收藏';
   }
@@ -389,6 +425,7 @@ class _DavDialogState extends State<_DavDialog> {
   bool _remember = !kIsWeb;
   bool _connecting = false;
   String? _error;
+  List<String> _diagnostics = const [];
 
   @override
   void dispose() {
@@ -402,6 +439,7 @@ class _DavDialogState extends State<_DavDialog> {
     setState(() {
       _connecting = true;
       _error = null;
+      _diagnostics = const [];
     });
     try {
       final account = DavAccount(
@@ -412,7 +450,12 @@ class _DavDialogState extends State<_DavDialog> {
       await widget.store.connect(account, remember: _remember);
       if (mounted) Navigator.pop(context);
     } on DavException catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (mounted) {
+        setState(() {
+          _error = error.message;
+          _diagnostics = error.diagnostics;
+        });
+      }
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } catch (_) {
@@ -473,6 +516,11 @@ class _DavDialogState extends State<_DavDialog> {
                 _error!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
+            if (_diagnostics.isNotEmpty)
+              TextButton(
+                onPressed: () => _showDavDiagnostics(context, _diagnostics),
+                child: const Text('查看连接诊断'),
+              ),
           ],
         ),
       ),
@@ -489,3 +537,21 @@ class _DavDialogState extends State<_DavDialog> {
     ),
   );
 }
+
+Future<void> _showDavDiagnostics(BuildContext context, List<String> lines) =>
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('WebDAV 连接诊断'),
+        scrollable: true,
+        content: SelectionArea(
+          child: Text([kIsWeb ? '网页请求' : '原生 HTTP 请求', ...lines].join('\n')),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );

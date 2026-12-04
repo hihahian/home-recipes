@@ -9,16 +9,27 @@ Future<Recipe?> openEditor(
   BuildContext context,
   RecipeStore store, [
   Recipe? initial,
+  List<String>? importWarnings,
 ]) => Navigator.of(context).push<Recipe>(
   MaterialPageRoute(
-    builder: (_) => RecipeEditor(store: store, initial: initial),
+    builder: (_) => RecipeEditor(
+      store: store,
+      initial: initial,
+      importWarnings: importWarnings,
+    ),
   ),
 );
 
 class RecipeEditor extends StatefulWidget {
-  const RecipeEditor({super.key, required this.store, this.initial});
+  const RecipeEditor({
+    super.key,
+    required this.store,
+    this.initial,
+    this.importWarnings,
+  });
   final RecipeStore store;
   final Recipe? initial;
+  final List<String>? importWarnings;
 
   @override
   State<RecipeEditor> createState() => _RecipeEditorState();
@@ -29,10 +40,14 @@ class _RecipeEditorState extends State<RecipeEditor> {
   final _formScroll = ScrollController();
   late final _name = TextEditingController(text: widget.initial?.name ?? '');
   late final _servings = TextEditingController(
-    text: '${widget.initial?.servings ?? widget.store.tastes.servings}',
+    text: widget.initial?.servings == 0
+        ? ''
+        : '${widget.initial?.servings ?? widget.store.tastes.servings}',
   );
   late final _minutes = TextEditingController(
-    text: '${widget.initial?.minutes ?? 15}',
+    text: widget.initial?.minutes == 0
+        ? ''
+        : '${widget.initial?.minutes ?? 15}',
   );
   late final _ingredients = TextEditingController(
     text: widget.initial?.ingredients.join('\n') ?? '',
@@ -103,11 +118,13 @@ class _RecipeEditorState extends State<RecipeEditor> {
     int index, {
     RecipeStep? initial,
     bool replace = false,
+    bool saveAsPreset = false,
   }) async {
     final step = await showDialog<RecipeStep>(
       context: context,
       builder: (_) => _StepDialog(
         initial: initial,
+        saveAsPreset: saveAsPreset,
         weights: _steps
             .take(index)
             .where((step) => step.action == StepAction.weigh)
@@ -115,6 +132,8 @@ class _RecipeEditorState extends State<RecipeEditor> {
       ),
     );
     if (step != null && mounted) {
+      if (saveAsPreset && !await _savePreset(step)) return;
+      if (!mounted) return;
       setState(() {
         if (replace) {
           _steps[index] = step;
@@ -125,25 +144,33 @@ class _RecipeEditorState extends State<RecipeEditor> {
     }
   }
 
-  Future<void> _insertPreset() async {
-    final preset = await showDialog<RecipeStep>(
+  Future<bool> _savePreset(RecipeStep step) async {
+    try {
+      await widget.store.saveStepPreset(step);
+      if (mounted) notice(context, '已保存到「我的选项」。');
+      return true;
+    } catch (_) {
+      if (mounted) notice(context, '步骤选项保存失败，请重试。');
+      return false;
+    }
+  }
+
+  Future<void> _insertStep(int index) async {
+    final choice = await showDialog<({RecipeStep? step, bool saveAsPreset})>(
       context: context,
-      builder: (context) => SimpleDialog(
-        title: const Text('选择步骤预设'),
-        children: [
-          for (final step in stepsPreset)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, step),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Text(step.title),
-              ),
-            ),
-        ],
+      builder: (_) => _StepPicker(
+        store: widget.store,
+        hasWeight: _steps
+            .take(index)
+            .any((step) => step.action == StepAction.weigh),
       ),
     );
-    if (preset != null && mounted) {
-      await _editStep(_steps.length, initial: preset.duplicate());
+    if (choice != null && mounted) {
+      await _editStep(
+        index,
+        initial: choice.step?.duplicate(detachWeight: true),
+        saveAsPreset: choice.saveAsPreset,
+      );
     }
   }
 
@@ -167,7 +194,9 @@ class _RecipeEditorState extends State<RecipeEditor> {
 
   @override
   Widget build(BuildContext context) {
-    final heading = widget.initial == null
+    final heading = widget.importWarnings != null
+        ? '核对菜谱草稿'
+        : widget.initial == null
         ? '新建菜谱'
         : widget.initial!.preset
         ? '复制成我家做法'
@@ -216,6 +245,19 @@ class _RecipeEditorState extends State<RecipeEditor> {
   Widget _basics() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (widget.importWarnings case final warnings?
+          when warnings.isNotEmpty) ...[
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('需要核对', style: Theme.of(context).textTheme.titleMedium),
+              for (final warning in warnings) Text(warning),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+      ],
       Text('菜谱信息', style: Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height: 15),
       TextFormField(
@@ -263,6 +305,7 @@ class _RecipeEditorState extends State<RecipeEditor> {
         decoration: const InputDecoration(
           labelText: '食材及用量',
           hintText: '每行一种食材，例如 鸡蛋 2 个',
+          helperText: '填写克数或常用量词，方便估算营养。',
         ),
       ),
       const SizedBox(height: 12),
@@ -286,11 +329,10 @@ class _RecipeEditorState extends State<RecipeEditor> {
         runSpacing: 8,
         children: [
           FilledButton.tonalIcon(
-            onPressed: () => _editStep(_steps.length),
+            onPressed: () => _insertStep(_steps.length),
             icon: const Icon(Icons.add),
             label: const Text('写一步'),
           ),
-          OutlinedButton(onPressed: _insertPreset, child: const Text('用预设')),
           OutlinedButton(onPressed: _bulk, child: const Text('粘贴多步')),
         ],
       ),
@@ -327,6 +369,7 @@ class _RecipeEditorState extends State<RecipeEditor> {
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'insert', child: Text('在此步后插入')),
               const PopupMenuItem(value: 'copy', child: Text('复制一步')),
+              const PopupMenuItem(value: 'preset', child: Text('存为我的选项')),
               PopupMenuItem(
                 value: 'up',
                 enabled: index > 0,
@@ -342,9 +385,11 @@ class _RecipeEditorState extends State<RecipeEditor> {
             onSelected: (action) {
               switch (action) {
                 case 'insert':
-                  _editStep(index + 1);
+                  _insertStep(index + 1);
                 case 'copy':
                   setState(() => _steps.insert(index + 1, step.duplicate()));
+                case 'preset':
+                  _savePreset(step);
                 case 'up':
                   _move(index, -1);
                 case 'down':
@@ -361,10 +406,108 @@ class _RecipeEditorState extends State<RecipeEditor> {
   }
 }
 
+class _StepPicker extends StatefulWidget {
+  const _StepPicker({required this.store, required this.hasWeight});
+  final RecipeStore store;
+  final bool hasWeight;
+
+  @override
+  State<_StepPicker> createState() => _StepPickerState();
+}
+
+class _StepPickerState extends State<_StepPicker> {
+  static const _own = '我的选项';
+  var _category = stepPresets.keys.first;
+
+  void _select({RecipeStep? step, bool saveAsPreset = false}) =>
+      Navigator.pop(context, (step: step, saveAsPreset: saveAsPreset));
+
+  Future<void> _remove(RecipeStep step) async {
+    try {
+      await widget.store.removeStepPreset(step.id);
+    } catch (_) {
+      if (mounted) notice(context, '步骤选项删除失败，请重试。');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('写一步'),
+    scrollable: true,
+    content: SizedBox(
+      width: 440,
+      child: ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) {
+          final steps = stepPresets[_category] ?? widget.store.stepPresets;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final category in [...stepPresets.keys, _own])
+                    ChoiceChip(
+                      label: Text(category),
+                      selected: _category == category,
+                      onSelected: (_) => setState(() => _category = category),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (steps.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Text('可以新建选项，也可以从已有步骤存入。'),
+                ),
+              for (final step in steps)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(step.title),
+                  subtitle: step.action == StepAction.water && !widget.hasWeight
+                      ? const Text('先添加称重步骤')
+                      : step.instruction.isEmpty
+                      ? null
+                      : Text(step.instruction),
+                  enabled: step.action != StepAction.water || widget.hasWeight,
+                  onTap: () => _select(step: step),
+                  trailing: _category == _own
+                      ? IconButton(
+                          tooltip: '删除选项 ${step.title}',
+                          onPressed: () => _remove(step),
+                          icon: const Icon(Icons.delete_outline),
+                        )
+                      : null,
+                ),
+            ],
+          );
+        },
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      TextButton(onPressed: () => _select(), child: const Text('手动写')),
+      FilledButton.tonal(
+        onPressed: () => _select(saveAsPreset: true),
+        child: const Text('添加我的选项'),
+      ),
+    ],
+  );
+}
+
 class _StepDialog extends StatefulWidget {
-  const _StepDialog({required this.initial, required this.weights});
+  const _StepDialog({
+    required this.initial,
+    required this.weights,
+    required this.saveAsPreset,
+  });
   final RecipeStep? initial;
   final List<RecipeStep> weights;
+  final bool saveAsPreset;
 
   @override
   State<_StepDialog> createState() => _StepDialogState();
@@ -447,7 +590,13 @@ class _StepDialogState extends State<_StepDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.initial == null ? '写一步' : '编辑步骤'),
+    title: Text(
+      widget.saveAsPreset
+          ? '新增选项并插入'
+          : widget.initial == null
+          ? '手动写一步'
+          : '编辑步骤',
+    ),
     scrollable: true,
     content: SizedBox(
       width: 460,
