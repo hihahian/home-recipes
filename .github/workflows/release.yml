@@ -3,6 +3,7 @@ name: 打包与发布菜谱
 on:
   pull_request:
   push:
+    branches: [main]
     tags: ['v*']
 
 permissions:
@@ -14,6 +15,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'push' || github.ref_type == 'tag' || vars.DEPLOY_GITHUB_PAGES == 'true'
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -22,7 +24,7 @@ jobs:
       FLUTTER_VERSION: '3.50.1'
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       WEB_BASE_HREF: ${{ vars.WEB_BASE_HREF }}
-      DEPLOY_PAGES: ${{ vars.DEPLOY_GITHUB_PAGES }}
+      DEPLOY_PAGES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_GITHUB_PAGES == 'true' }}
     steps:
       - uses: actions/checkout@v5
       - name: 获取 Flutter 官方 SDK
@@ -68,7 +70,7 @@ jobs:
           flutter build web --release --no-pub --web-content-hash --no-web-resources-cdn --base-href "$base" \
             --dart-define="APP_VERSION=$VERSION" --dart-define="APP_BUILD=$BUILD"
       - uses: actions/upload-pages-artifact@v4
-        if: github.ref_type == 'tag' && vars.DEPLOY_GITHUB_PAGES == 'true'
+        if: env.DEPLOY_PAGES == 'true'
         with:
           path: build/web
       - name: 检查自动发布条件
@@ -166,7 +168,7 @@ jobs:
             release/home-recipes.apk release/home-recipes-update.json release/home-recipes-web.zip
 
   pages:
-    if: github.ref_type == 'tag' && vars.DEPLOY_GITHUB_PAGES == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_GITHUB_PAGES == 'true'
     needs: build
     runs-on: ubuntu-24.04
     permissions:

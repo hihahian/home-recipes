@@ -39,7 +39,7 @@ Web 跨域时，请把实际网页来源加入 WebDAV 服务端的 CORS 白名�
 把项目放入选定的 GitHub 仓库。Android 直接检查**公开可下载**的 Release。仓库的网页部署是可选项，需先选定可见性并开启 GitHub Pages。
 
 1. 在仓库 Actions Secrets 设置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。保管并在后续发版使用同一把发行签名密钥。
-2. 如果要部署到 Pages，把发布来源设为 GitHub Actions，再设置仓库变量 `DEPLOY_GITHUB_PAGES=true`。默认按仓库名生成路径，自定义域名根路径时可设置 `WEB_BASE_HREF=/`。
-3. 修改 `pubspec.yaml` 的 `version`，每次增加 `+` 后的构建号，并推送与版本一致的标记，如 `v0.2.0` 对应 `0.2.0+2`。工作流检查代码、生成 Web，并在开启时部署 Pages。具备签名配置且标记尚未发布时，工作流生成签名 APK 并发布 Release。
+2. 如果要部署到 Pages，把发布来源设为 GitHub Actions，再设置仓库变量 `DEPLOY_GITHUB_PAGES=true`。每次推送到 `main` 后会自动部署。默认按仓库名生成路径，自定义域名根路径时可设置 `WEB_BASE_HREF=/`。
+3. 修改 `pubspec.yaml` 的 `version`，每次增加 `+` 后的构建号，并推送与版本一致的标记，如 `v0.2.0` 对应 `0.2.0+2`。工作流检查代码并生成 Web 包。具备签名配置且标记尚未发布时，工作流生成签名 APK 并发布 Release。
 
 正式 Android 版本启动时检查 Release。安装需要设备打开系统安装界面并确认。Web 发布后刷新即可进入新版；正在跟做的页面不会被强制刷新。
