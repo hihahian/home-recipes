@@ -27,6 +27,7 @@ class RecipeStore extends ChangeNotifier {
   DateTime? lastSync;
   String? syncError;
   List<String> davDiagnostics = const [];
+  bool davConditionalCreate = true;
   bool syncing = false;
   bool _disposed = false;
 
@@ -89,6 +90,17 @@ class RecipeStore extends ChangeNotifier {
   Meal? meal(String date) {
     final data = _snapshot.records['meal/$date']?.data;
     return data == null ? null : Meal.fromJson(date, data);
+  }
+
+  Iterable<Meal> get meals => _snapshot.records.entries
+      .where(
+        (entry) => entry.key.startsWith('meal/') && entry.value.data != null,
+      )
+      .map((entry) => Meal.fromJson(entry.key.substring(5), entry.value.data!));
+
+  Map<String, double>? get nutritionTargets {
+    final data = _snapshot.records['nutrition-targets']?.data;
+    return data == null ? null : readNutritionValues(data, targets: true);
   }
 
   Future<void> load() async {
@@ -165,7 +177,9 @@ class RecipeStore extends ChangeNotifier {
   Future<void> deleteRecipe(String id) =>
       _mutate((snapshot) => snapshot.set('recipe/$id', null));
   Future<void> saveMeal(Meal meal) =>
-      _mutate((snapshot) => snapshot.set('meal/${meal.date}', meal.toJson()));
+      _mutate((snapshot) => snapshot.set('meal/${meal.key}', meal.toJson()));
+  Future<void> saveNutritionTargets(Map<String, double> targets) =>
+      _mutate((snapshot) => snapshot.set('nutrition-targets', targets));
   Future<void> saveTastes(Tastes tastes) =>
       _mutate((snapshot) => snapshot.set('tastes', tastes.toJson()));
   Future<void> saveMember(HouseholdMember member) => _mutate(
@@ -205,27 +219,38 @@ class RecipeStore extends ChangeNotifier {
         return selected.set(id, null);
       });
 
-  Future<void> connect(DavAccount config, {required bool remember}) =>
-      _serial(() async {
-        try {
-          davDiagnostics = await _dav.probe(config);
-        } on DavException catch (error) {
-          davDiagnostics = error.diagnostics;
-          rethrow;
-        }
-        if (remember) {
-          await _secure.write(
-            key: _connectionKey,
-            value: jsonEncode(config.toJson()),
-          );
-        } else {
-          await _secure.delete(key: _connectionKey);
-        }
-        account = config;
-        syncError = null;
-        _notify();
-        _schedule();
-      });
+  Future<void> connect(
+    DavAccount config, {
+    required bool remember,
+    bool initialize = false,
+  }) => _serial(() async {
+    late final DavCapabilities capabilities;
+    try {
+      capabilities = initialize
+          ? await _dav.initialize(config, _snapshot)
+          : await _dav.join(config);
+    } on DavException catch (error) {
+      davDiagnostics = error.diagnostics;
+      rethrow;
+    }
+    if (initialize) {
+      await _persist(_snapshot, _snapshot, config.identity, DateTime.now());
+    }
+    if (remember) {
+      await _secure.write(
+        key: _connectionKey,
+        value: jsonEncode(config.toJson()),
+      );
+    } else {
+      await _secure.delete(key: _connectionKey);
+    }
+    account = config;
+    davDiagnostics = capabilities.diagnostics;
+    davConditionalCreate = capabilities.conditionalCreate;
+    syncError = null;
+    _notify();
+    _schedule();
+  });
 
   Future<void> disconnect() => _serial(() async {
     await _secure.delete(key: _connectionKey);
@@ -235,6 +260,7 @@ class RecipeStore extends ChangeNotifier {
     account = null;
     syncError = null;
     davDiagnostics = const [];
+    davConditionalCreate = true;
     _notify();
   });
 

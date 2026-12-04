@@ -59,6 +59,16 @@ class DavException implements Exception {
   String toString() => message;
 }
 
+class DavCapabilities {
+  const DavCapabilities({
+    required this.conditionalCreate,
+    required this.diagnostics,
+  });
+
+  final bool conditionalCreate;
+  final List<String> diagnostics;
+}
+
 class _DavTag {
   _DavTag(this.value, this.kind);
 
@@ -228,6 +238,9 @@ class DavSync {
   }) async {
     final direct = _DavTag.read(read.headers['etag'], account);
     if (direct.value case final tag?) return (response: read, tag: tag);
+    if (account.isNutstore) {
+      throw DavException('坚果云 GET 未提供可用于并发写入的 ETag（${direct.kind}）。');
+    }
 
     final candidate = (metadata ?? await _metadata(account, url)).value;
     if (candidate == null) {
@@ -277,11 +290,12 @@ class DavSync {
   bool _success(http.Response response) =>
       response.statusCode >= 200 && response.statusCode < 300;
 
-  Future<List<String>> probe(DavAccount account) async {
+  Future<DavCapabilities> probe(DavAccount account) async {
     final url = account.directory.resolve('home-recipes-check-${newId()}.json');
     final report = <String>[];
     String? failure;
-    bool created = false;
+    var created = false;
+    var conditionalCreate = false;
     if (account.isNutstore) _verifiedNutstore = null;
     _verifiedConditionalReads.remove(account.identity);
     try {
@@ -356,28 +370,23 @@ class DavSync {
       if (rejected.statusCode != 412) {
         throw const DavException('此 WebDAV 未拒绝过期版本写入，无法安全同步。');
       }
+      await _verifyRejectedWrite(account, url, nextBody, report);
       final duplicate = await _request(
         account,
         'PUT',
         url,
         create: true,
-        content: '{}',
+        content: '{"connectionTest":3}',
         diagnostics: report,
         operation: 'PUT（重复创建测试）',
       );
-      if (duplicate.statusCode != 412) {
+      conditionalCreate = duplicate.statusCode == 412;
+      if (conditionalCreate) {
+        await _verifyRejectedWrite(account, url, nextBody, report);
+      } else if (account.isNutstore && _success(duplicate)) {
+        report.add('坚果云未拒绝重复创建。首台设备须手动初始化，同一文件夹请只在一台设备操作。');
+      } else {
         throw const DavException('此 WebDAV 未拒绝重复创建，无法安全同步。');
-      }
-      final checked = await _request(
-        account,
-        'GET',
-        url,
-        diagnostics: report,
-        operation: 'GET（拒绝写入后验证）',
-      );
-      if (checked.statusCode != 200 ||
-          utf8.decode(checked.bodyBytes, allowMalformed: true) != nextBody) {
-        throw const DavException('条件写入被拒绝后仍观察到文件内容变化，无法安全同步。');
       }
     } on DavException catch (error) {
       failure = error.message;
@@ -403,7 +412,105 @@ class DavSync {
       throw DavException(failure, diagnostics: report);
     }
     if (account.isNutstore) _verifiedNutstore = account;
-    return report;
+    return DavCapabilities(
+      conditionalCreate: conditionalCreate,
+      diagnostics: List.unmodifiable(report),
+    );
+  }
+
+  Future<void> _verifyRejectedWrite(
+    DavAccount account,
+    Uri url,
+    String expected,
+    List<String> diagnostics,
+  ) async {
+    final checked = await _request(
+      account,
+      'GET',
+      url,
+      diagnostics: diagnostics,
+      operation: 'GET（拒绝写入后验证）',
+    );
+    if (checked.statusCode != 200 ||
+        utf8.decode(checked.bodyBytes, allowMalformed: true) != expected) {
+      throw const DavException('条件写入被拒绝后仍观察到文件内容变化，无法安全同步。');
+    }
+  }
+
+  Future<DavCapabilities> join(DavAccount account) async {
+    final capabilities = await probe(account);
+    try {
+      _snapshot(await _readExisting(account));
+    } on DavException catch (error) {
+      throw DavException(error.message, diagnostics: capabilities.diagnostics);
+    }
+    return capabilities;
+  }
+
+  Future<DavCapabilities> initialize(DavAccount account, Snapshot local) async {
+    await _requireMissing(account);
+    final capabilities = await probe(account);
+    try {
+      await _requireMissing(account);
+      final created = await _request(
+        account,
+        'PUT',
+        account.document,
+        create: true,
+        content: jsonEncode(local.toJson()),
+      );
+      if (created.statusCode == 412) {
+        throw const DavException('云端已有同步文件，请选择「加入已有数据」。');
+      }
+      if (!_success(created)) {
+        throw DavException('无法创建同步文件（HTTP ${created.statusCode}）。');
+      }
+      if (!capabilities.conditionalCreate && created.statusCode != 201) {
+        throw const DavException('初始化可能遇到了另一台设备同时写入。已停止同步，请先核对云端文件。');
+      }
+      final stored = await _readAfterWrite(account);
+      if (!stored.sameRevisions(local)) {
+        throw const DavException('初始化后云端文件已变化。已停止同步，请先核对云端文件。');
+      }
+    } on DavException catch (error) {
+      throw DavException(error.message, diagnostics: capabilities.diagnostics);
+    }
+    return capabilities;
+  }
+
+  Future<void> _requireMissing(DavAccount account) async {
+    final read = await _request(account, 'GET', account.document);
+    if (read.statusCode == 404) return;
+    if (read.statusCode == 200) {
+      throw const DavException('云端已有同步文件，请选择「加入已有数据」。');
+    }
+    throw DavException('无法确认云端文件是否存在（HTTP ${read.statusCode}）。');
+  }
+
+  Future<http.Response> _readExisting(DavAccount account) async {
+    final read = await _request(account, 'GET', account.document);
+    if (read.statusCode == 404) {
+      throw const DavException('云端缺少同步文件。请恢复原文件，或在首台设备上明确初始化。');
+    }
+    if (read.statusCode != 200) {
+      throw DavException('无法读取同步文件（HTTP ${read.statusCode}）。');
+    }
+    return read;
+  }
+
+  Future<Snapshot> _readAfterWrite(
+    DavAccount account, {
+    String? previousTag,
+  }) async {
+    final read = await _readExisting(account);
+    final tag = _DavTag.read(read.headers['etag'], account);
+    if (account.isNutstore && tag.value == null) {
+      throw DavException('写入后坚果云 GET 未返回可用 ETag（${tag.kind}）。请检查连接后再同步。');
+    }
+    if (tag.value != null && tag.value == previousTag) {
+      throw const DavException('写入后仍读到旧的云端版本，已保留本地改动，请稍后重试同步。');
+    }
+    return _snapshot(read);
   }
 
   Future<Snapshot> exchange({
@@ -412,27 +519,7 @@ class DavSync {
     required Snapshot local,
   }) async {
     for (var attempt = 0; attempt < 3; attempt++) {
-      final read = await _request(account, 'GET', account.document);
-      if (read.statusCode == 404) {
-        if (local.records.isEmpty) return local;
-        if (account.isNutstore && !identical(_verifiedNutstore, account)) {
-          await probe(account);
-          continue;
-        }
-        final create = await _request(
-          account,
-          'PUT',
-          account.document,
-          create: true,
-          content: jsonEncode(local.toJson()),
-        );
-        if (create.statusCode == 412) continue;
-        if (_success(create)) return local;
-        throw DavException('无法创建同步文件（HTTP ${create.statusCode}）。');
-      }
-      if (read.statusCode != 200) {
-        throw DavException('无法读取同步文件（HTTP ${read.statusCode}）。');
-      }
+      final read = await _readExisting(account);
       var remote = _snapshot(read);
       var merged = mergeSnapshots(base: base, local: local, remote: remote);
       if (merged.sameRevisions(remote)) return remote;
@@ -455,7 +542,12 @@ class DavSync {
         content: jsonEncode(merged.toJson()),
       );
       if (write.statusCode == 412) continue;
-      if (_success(write)) return merged;
+      if (_success(write)) {
+        await _readAfterWrite(account, previousTag: bound.tag);
+        // A newer version may already exist. Keep our acknowledged write as
+        // the merge base, and read a fresh body and tag on the next exchange.
+        return merged;
+      }
       throw DavException('无法保存同步文件（HTTP ${write.statusCode}）。');
     }
     throw const DavException('另一台设备正在更新，请稍后再同步。');

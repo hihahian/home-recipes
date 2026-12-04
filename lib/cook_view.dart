@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'domain.dart';
 import 'editor_view.dart';
+import 'ingredient_quantity.dart';
+import 'portion_view.dart';
 import 'store.dart';
 import 'ui.dart';
 
@@ -11,16 +13,23 @@ Future<void> openCooking(
   BuildContext context,
   Recipe recipe, {
   required RecipeStore store,
+  double? menuScale,
 }) => Navigator.of(context).push<void>(
   MaterialPageRoute(
-    builder: (_) => _RecipeDetail(recipe: recipe, store: store),
+    builder: (_) =>
+        _RecipeDetail(recipe: recipe, store: store, menuScale: menuScale),
   ),
 );
 
 class _RecipeDetail extends StatefulWidget {
-  const _RecipeDetail({required this.recipe, required this.store});
+  const _RecipeDetail({
+    required this.recipe,
+    required this.store,
+    this.menuScale,
+  });
   final Recipe recipe;
   final RecipeStore store;
+  final double? menuScale;
 
   @override
   State<_RecipeDetail> createState() => _RecipeDetailState();
@@ -28,6 +37,16 @@ class _RecipeDetail extends StatefulWidget {
 
 class _RecipeDetailState extends State<_RecipeDetail> {
   late var _recipe = widget.recipe;
+  late double _scale = widget.menuScale ?? 1;
+
+  Future<void> _adjust() async {
+    final portion = await openPortions(
+      context,
+      _recipe,
+      DishPortion(scale: _scale),
+    );
+    if (portion != null && mounted) setState(() => _scale = portion.scale);
+  }
 
   Future<void> _edit() async {
     final after = await openEditor(context, widget.store, _recipe);
@@ -41,7 +60,8 @@ class _RecipeDetailState extends State<_RecipeDetail> {
     Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => _CookSession(recipe: _recipe, initial: index),
+        builder: (_) =>
+            _CookSession(recipe: _recipe, initial: index, scale: _scale),
       ),
     );
   }
@@ -76,7 +96,9 @@ class _RecipeDetailState extends State<_RecipeDetail> {
             children: [
               PageHeading(
                 _recipe.name,
-                caption: _recipe.summary,
+                caption: _scale == 1
+                    ? _recipe.summary
+                    : '整锅 ${quantityText(_recipe.servings * _scale)} 份 · 原菜谱 ${_recipe.servings} 份',
                 trailing: Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -90,6 +112,12 @@ class _RecipeDetailState extends State<_RecipeDetail> {
                       ),
                       label: Text(_recipe.preset ? '复制成我家做法' : '编辑菜谱'),
                     ),
+                    if (widget.menuScale == null)
+                      OutlinedButton.icon(
+                        onPressed: _adjust,
+                        icon: const Icon(Icons.scale_outlined),
+                        label: const Text('调整用量'),
+                      ),
                     FilledButton.icon(
                       onPressed: _recipe.steps.isEmpty
                           ? null
@@ -137,7 +165,7 @@ class _RecipeDetailState extends State<_RecipeDetail> {
         for (final item in _recipe.ingredients)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Text(item),
+            child: _IngredientAmount(line: item, scale: _scale),
           ),
       ],
     ),
@@ -167,10 +195,34 @@ class _RecipeDetailState extends State<_RecipeDetail> {
   );
 }
 
+class _IngredientAmount extends StatelessWidget {
+  const _IngredientAmount({required this.line, required this.scale});
+  final String line;
+  final double scale;
+
+  @override
+  Widget build(BuildContext context) {
+    final amount = IngredientQuantity.parse(line);
+    if (amount == null || scale == 1) return Text(line);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(amount.display(scale)),
+        Text('原用量 · $line', style: Theme.of(context).textTheme.bodySmall),
+      ],
+    );
+  }
+}
+
 class _CookSession extends StatefulWidget {
-  const _CookSession({required this.recipe, required this.initial});
+  const _CookSession({
+    required this.recipe,
+    required this.initial,
+    required this.scale,
+  });
   final Recipe recipe;
   final int initial;
+  final double scale;
 
   @override
   State<_CookSession> createState() => _CookSessionState();
@@ -291,6 +343,23 @@ class _CookSessionState extends State<_CookSession> {
                     semanticsLabel: '跟做进度',
                   ),
                   const SizedBox(height: 24),
+                  if (widget.scale != 1)
+                    ExpansionTile(
+                      title: Text('调整后食材 · ${quantityText(widget.scale)} 倍'),
+                      tilePadding: EdgeInsets.zero,
+                      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('步骤里的原始分量请对照下方用量。'),
+                        for (final line in recipe.ingredients)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: _IngredientAmount(
+                              line: line,
+                              scale: widget.scale,
+                            ),
+                          ),
+                      ],
+                    ),
                   Panel(
                     color: color.primaryContainer,
                     child: Column(

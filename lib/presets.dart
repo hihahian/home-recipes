@@ -239,6 +239,8 @@ const stepPresets = <String, List<RecipeStep>>{
     ),
     RecipeStep(id: '', title: '撇去浮沫', instruction: '用小勺撇去表面的浮沫。'),
     RecipeStep(id: '', title: '过筛', equipment: '细筛'),
+    RecipeStep(id: '', title: '泡发沥水', instruction: '按食材需要泡发，沥干后再称量。'),
+    RecipeStep(id: '', title: '调底汁', instruction: '先按用量把调味料拌匀，尝味后备用。'),
   ],
   '烹调': [
     RecipeStep(id: '', title: '预热'),
@@ -256,11 +258,16 @@ const stepPresets = <String, List<RecipeStep>>{
     RecipeStep(id: '', title: '小火炖煮', heat: '小火'),
     RecipeStep(id: '', title: '入炉烘烤', equipment: '烤箱'),
     RecipeStep(id: '', title: '收汁'),
+    RecipeStep(id: '', title: '砂锅慢炖', equipment: '砂锅', heat: '煮开后转小火'),
+    RecipeStep(id: '', title: '启动煮饭', equipment: '电饭煲', heat: '标准煮饭'),
+    RecipeStep(id: '', title: '空气炸制', equipment: '空气炸锅'),
   ],
   '收尾': [
     RecipeStep(id: '', title: '检查熟度'),
     RecipeStep(id: '', title: '出锅调味'),
     RecipeStep(id: '', title: '焖一会儿', instruction: '关火后盖着锅盖静置。'),
     RecipeStep(id: '', title: '装盘上桌'),
+    RecipeStep(id: '', title: '拌入调味', instruction: '分次加调味料，拌到均匀后尝味。'),
+    RecipeStep(id: '', title: '分装留餐', instruction: '按计划分出本餐的份量，把余量另行分装。'),
   ],
 };

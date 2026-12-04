@@ -91,6 +91,8 @@ class SettingsView extends StatelessWidget {
               '上次同步 ${locale.formatCompactDate(last)} ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(last))}',
             ),
           if (account != null && store.hasPending) const Text('有改动待同步'),
+          if (account != null && !store.davConditionalCreate)
+            const Text('此服务器不防止重复创建。初始化时请只操作一台设备。'),
           if (store.syncError != null) ...[
             const SizedBox(height: 8),
             Text(
@@ -180,7 +182,14 @@ class SettingsView extends StatelessWidget {
     if (id.startsWith('step-preset/')) {
       return record.data?['title'] as String? ?? '我的步骤选项';
     }
-    if (id.startsWith('meal/')) return '${id.substring(5)} 的菜单';
+    if (id.startsWith('meal/')) {
+      final key = id.substring(5).split('/');
+      final slot = key.length > 1
+          ? MealSlot.values.byName(key.last)
+          : MealSlot.dinner;
+      return '${key.first} ${slot.label}';
+    }
+    if (id == 'nutrition-targets') return '每日营养参考值';
     if (id.startsWith('member/')) return '家庭成员';
     if (id.startsWith('favorite/')) return '收藏状态';
     if (id.startsWith('recipe/')) {
@@ -206,9 +215,9 @@ class SettingsView extends StatelessWidget {
     if (id.startsWith('meal/')) {
       final meal = Meal.fromJson(id.substring(5), data);
       return [
-        meal.anchor,
-        ...meal.sides,
-      ].map((id) => store.recipe(id)?.name ?? '已删除的菜谱').join('、');
+        ...meal.dishes.map((id) => store.recipe(id)?.name ?? '已删除的菜谱'),
+        if (meal.loggedNutrition != null) '含本餐已吃记录',
+      ].join('、');
     }
     if (id == 'tastes') {
       final tastes = Tastes.fromJson(data);
@@ -435,7 +444,7 @@ class _DavDialogState extends State<_DavDialog> {
     super.dispose();
   }
 
-  Future<void> _connect() async {
+  Future<void> _connect({bool initialize = false}) async {
     setState(() {
       _connecting = true;
       _error = null;
@@ -447,7 +456,22 @@ class _DavDialogState extends State<_DavDialog> {
         user: _user.text.trim(),
         password: _password.text,
       );
-      await widget.store.connect(account, remember: _remember);
+      if (initialize) {
+        final accepted = await confirm(
+          context,
+          '设为首台设备？',
+          account.isNutstore
+              ? '请只在这台设备上初始化，其他设备选择「加入已有数据」。坚果云可能忽略防重复创建。如果两台设备同时检查到文件不存在并写入，后写入的内容可能覆盖先写入的内容。'
+              : '仅在云端没有同步文件时，用这台设备的数据创建。其他设备请选择「加入已有数据」。',
+          '确认初始化',
+        );
+        if (!accepted || !mounted) return;
+      }
+      await widget.store.connect(
+        account,
+        remember: _remember,
+        initialize: initialize,
+      );
       if (mounted) Navigator.pop(context);
     } on DavException catch (error) {
       if (mounted) {
@@ -477,7 +501,7 @@ class _DavDialogState extends State<_DavDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('填入已有文件夹的地址，两端使用同一地址和账号。'),
+            const Text('两端使用同一文件夹和账号。首次设置只在一台设备上初始化。'),
             const SizedBox(height: 12),
             TextField(
               controller: _directory,
@@ -529,9 +553,13 @@ class _DavDialogState extends State<_DavDialog> {
           onPressed: _connecting ? null : () => Navigator.pop(context),
           child: const Text('取消'),
         ),
+        TextButton(
+          onPressed: _connecting ? null : () => _connect(initialize: true),
+          child: const Text('首台设备初始化'),
+        ),
         FilledButton(
           onPressed: _connecting ? null : _connect,
-          child: Text(_connecting ? '正在测试' : '测试并连接'),
+          child: Text(_connecting ? '正在连接' : '加入已有数据'),
         ),
       ],
     ),

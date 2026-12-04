@@ -143,31 +143,126 @@ class Recipe {
   String get summary => '${course.label} · $minutes 分钟 · $servings 人份';
 }
 
+enum MealSlot {
+  breakfast('早餐'),
+  lunch('午餐'),
+  dinner('晚餐');
+
+  const MealSlot(this.label);
+  final String label;
+
+  String key(String date) => this == dinner ? date : '$date/$name';
+}
+
+class DishPortion {
+  const DishPortion({this.scale = 1, this.fraction, this.leftoverMeal});
+  final double scale;
+  final double? fraction;
+  final String? leftoverMeal;
+
+  double servedFraction(int diners, Recipe recipe) =>
+      fraction ?? (diners / (recipe.servings * scale)).clamp(0.0, 1.0);
+
+  factory DishPortion.fromJson(Json json) {
+    final scale = (json['scale'] as num?)?.toDouble() ?? 1;
+    final fraction = (json['fraction'] as num?)?.toDouble();
+    if (!scale.isFinite ||
+        scale < .05 ||
+        scale > 20 ||
+        (fraction != null &&
+            (!fraction.isFinite || fraction < 0 || fraction > 1))) {
+      throw const FormatException('菜品用量无效');
+    }
+    return DishPortion(
+      scale: scale,
+      fraction: fraction,
+      leftoverMeal: json['leftoverMeal'] as String?,
+    );
+  }
+
+  Json toJson() => {
+    'scale': scale,
+    if (fraction != null) 'fraction': fraction,
+    if (leftoverMeal != null) 'leftoverMeal': leftoverMeal,
+  };
+}
+
+Map<String, double> readNutritionValues(Json data, {bool targets = false}) =>
+    data.map((key, raw) {
+      final value = (raw as num).toDouble();
+      if (!value.isFinite || value < (targets ? .001 : 0) || value > 1000000) {
+        throw const FormatException('营养数值无效');
+      }
+      return MapEntry(key, value);
+    });
+
 class Meal {
   const Meal({
     required this.date,
     required this.anchor,
     required this.sides,
     required this.servings,
+    this.slot = MealSlot.dinner,
+    this.portions = const {},
+    this.loggedNutrition,
   });
   final String date, anchor;
   final List<String> sides;
   final int servings;
+  final MealSlot slot;
+  final Map<String, DishPortion> portions;
+  final Map<String, double>? loggedNutrition;
 
-  factory Meal.fromJson(String date, Json value) => Meal(
-    date: date,
+  String get key => slot.key(date);
+  Iterable<String> get dishes => [if (anchor.isNotEmpty) anchor, ...sides];
+  DishPortion portion(String id) => portions[id] ?? const DishPortion();
+
+  factory Meal.fromJson(String key, Json value) => Meal(
+    date: key.split('/').first,
+    slot: key.contains('/')
+        ? MealSlot.values.byName(key.split('/').last)
+        : MealSlot.dinner,
     anchor: value['anchor'] as String,
     sides: List<String>.from(value['sides'] as List),
     servings: value['servings'] as int,
+    portions: (value['portions'] as Json? ?? {}).map(
+      (id, data) => MapEntry(id, DishPortion.fromJson(data as Json)),
+    ),
+    loggedNutrition: switch (value['loggedNutrition'] as Json?) {
+      final data? => readNutritionValues(data),
+      _ => null,
+    },
   );
 
-  Json toJson() => {'anchor': anchor, 'sides': sides, 'servings': servings};
+  Json toJson() => {
+    'anchor': anchor,
+    'sides': sides,
+    'servings': servings,
+    if (portions.isNotEmpty)
+      'portions': portions.map((id, value) => MapEntry(id, value.toJson())),
+    if (loggedNutrition != null) 'loggedNutrition': loggedNutrition,
+  };
 
-  Meal withSide(int index, String id) => Meal(
+  Meal copyWith({
+    String? anchor,
+    List<String>? sides,
+    int? servings,
+    Map<String, DishPortion>? portions,
+    Map<String, double>? loggedNutrition,
+    bool clearLog = false,
+  }) => Meal(
     date: date,
-    anchor: anchor,
-    servings: servings,
+    slot: slot,
+    anchor: anchor ?? this.anchor,
+    servings: servings ?? this.servings,
+    sides: sides ?? this.sides,
+    portions: portions ?? this.portions,
+    loggedNutrition: clearLog ? null : loggedNutrition ?? this.loggedNutrition,
+  );
+
+  Meal withSide(int index, String id) => copyWith(
     sides: [...sides]..[index] = id,
+    portions: {...portions}..remove(sides[index]),
   );
 }
 
@@ -333,6 +428,9 @@ class Snapshot {
             HouseholdMember.fromJson(original.substring(7), data);
           }
           if (original.startsWith('step-preset/')) RecipeStep.fromJson(data);
+          if (original == 'nutrition-targets') {
+            readNutritionValues(data, targets: true);
+          }
           if (original.startsWith('favorite/') && data['value'] is! bool) {
             throw const FormatException('收藏数据无效');
           }

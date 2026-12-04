@@ -1,4 +1,5 @@
 import 'domain.dart';
+import 'ingredient_quantity.dart';
 
 part 'nutrition_catalog.dart';
 
@@ -17,6 +18,18 @@ enum Nutrient {
   final String label, unit;
 }
 
+const dailyReferences = <String, double>{
+  'energy': 2000,
+  'protein': 50,
+  'carbs': 275,
+  'fat': 78,
+  'fiber': 28,
+  'sodium': 2300,
+  'potassium': 4700,
+  'calcium': 1300,
+  'iron': 18,
+};
+
 class _Food {
   const _Food(
     this.id,
@@ -32,19 +45,6 @@ class _Food {
   final String approximatedAs;
 }
 
-const _fractions = {
-  '½': ' 1/2',
-  '¼': ' 1/4',
-  '¾': ' 3/4',
-  '⅓': ' 1/3',
-  '⅔': ' 2/3',
-  '⅛': ' 1/8',
-};
-final _quantity = RegExp(
-  r'(?<![\d.])(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\s*(千克|公斤|kg|毫升|ml|量杯|大匙|小匙|汤匙|茶匙|克|g|个|根|瓣|杯)(?![a-z])',
-  caseSensitive: false,
-);
-final _range = RegExp(r'\d\s*(?:[-–—~～至到])\s*\d');
 final _water = RegExp(r'^(?:蒸锅用水|温水|清水|冷水|热水|凉水|水)(?:$|[\s，、:]|\d)');
 final _foodsByAlias = [
   for (final food in _nutritionCatalog)
@@ -74,29 +74,77 @@ class MealNutrition {
   }
 }
 
-double? _amount(String input) {
-  var total = 0.0;
-  for (final part in input.trim().split(RegExp(r'\s+'))) {
-    final fraction = part.split('/');
-    final numerator = double.tryParse(fraction.first);
-    final denominator = fraction.length == 2
-        ? double.tryParse(fraction.last)
-        : 1.0;
-    if (numerator == null || denominator == null || denominator == 0) {
-      return null;
-    }
-    total += numerator / denominator;
-  }
-  return total.isFinite && total > 0 ? total : null;
-}
-
 bool _startsWithFood(String text, String alias) {
   if (!text.startsWith(alias)) return false;
   if (alias.length > 1 || text.length == 1) return true;
   return RegExp(r'^[\s\d（(，、:]').hasMatch(text.substring(1));
 }
 
-MealNutrition estimateNutrition(Iterable<Recipe> recipes) {
+typedef NutritionDish = ({Recipe recipe, double multiplier});
+typedef MealDish = ({
+  String id,
+  Recipe? recipe,
+  double multiplier,
+  Meal? source,
+});
+
+Iterable<MealDish> mealDishes(
+  Meal meal,
+  Iterable<Meal> saved,
+  Recipe? Function(String) lookup,
+) sync* {
+  for (final id in meal.dishes) {
+    final recipe = lookup(id);
+    final portion = meal.portion(id);
+    yield (
+      id: id,
+      recipe: recipe,
+      source: null,
+      multiplier: recipe == null
+          ? 0.0
+          : portion.scale * portion.servedFraction(meal.servings, recipe),
+    );
+  }
+  for (final source in saved) {
+    final isEarlier =
+        source.date.compareTo(meal.date) < 0 ||
+        (source.date == meal.date && source.slot.index < meal.slot.index);
+    if (!isEarlier) continue;
+    for (final id in source.dishes) {
+      final portion = source.portion(id);
+      if (portion.leftoverMeal != meal.key) continue;
+      final recipe = lookup(id);
+      final remaining = recipe == null
+          ? 0.0
+          : portion.scale *
+                (1 - portion.servedFraction(source.servings, recipe));
+      if (recipe == null || remaining > 0) {
+        yield (id: id, recipe: recipe, source: source, multiplier: remaining);
+      }
+    }
+  }
+}
+
+Map<String, double> loggedNutritionForDay(Iterable<Meal> meals, String date) {
+  final total = <String, double>{};
+  for (final meal in meals.where((meal) => meal.date == date)) {
+    for (final entry
+        in (meal.loggedNutrition ?? const <String, double>{}).entries) {
+      total.update(
+        entry.key,
+        (sum) => sum + entry.value,
+        ifAbsent: () => entry.value,
+      );
+    }
+  }
+  return total;
+}
+
+MealNutrition estimateNutrition(Iterable<Recipe> recipes) => estimatePortions(
+  recipes.map((recipe) => (recipe: recipe, multiplier: 1.0)),
+);
+
+MealNutrition estimatePortions(Iterable<NutritionDish> dishes) {
   final totals = <Nutrient, double>{};
   final incomplete = <String>[];
   final approximate = <String>{};
@@ -105,21 +153,15 @@ MealNutrition estimateNutrition(Iterable<Recipe> recipes) {
   final incompleteNutrients = <Nutrient>{};
   var known = 0;
 
-  for (final recipe in recipes) {
+  for (final (:recipe, :multiplier) in dishes) {
+    if (multiplier <= 0) continue;
     if (recipe.ingredients.isEmpty) incomplete.add('${recipe.name} · 没有填写食材');
     for (final raw in recipe.ingredients) {
-      var line = raw.trim().toLowerCase();
+      final line = raw.trim().toLowerCase();
       if (_water.hasMatch(line)) continue;
-      for (final fraction in _fractions.entries) {
-        line = line.replaceAll(fraction.key, fraction.value);
-      }
-      final quantity = _quantity.firstMatch(line);
-      final value = quantity == null || _range.hasMatch(line)
-          ? null
-          : _amount(quantity[1]!);
-      final after = quantity == null
-          ? ''
-          : line.substring(quantity.end).trimLeft();
+      final quantity = IngredientQuantity.parse(line);
+      final value = quantity?.value;
+      final after = quantity?.after ?? '';
       final match = _foodsByAlias
           .where(
             (entry) =>
@@ -127,7 +169,7 @@ MealNutrition estimateNutrition(Iterable<Recipe> recipes) {
                 _startsWithFood(after, entry.$1),
           )
           .firstOrNull;
-      final unit = quantity?[2]?.toLowerCase();
+      final unit = quantity?.unit.toLowerCase();
       final factor = switch (unit) {
         '克' || 'g' => 1.0,
         '千克' || '公斤' || 'kg' => 1000.0,
@@ -141,7 +183,7 @@ MealNutrition estimateNutrition(Iterable<Recipe> recipes) {
         continue;
       }
       final (alias, food) = match;
-      final grams = value * factor;
+      final grams = value * factor * multiplier;
       if (!grams.isFinite || grams > 100000) {
         incomplete.add('${recipe.name} · $raw');
         continue;

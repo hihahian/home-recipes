@@ -5,10 +5,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:home_recipes/deepseek.dart';
 import 'package:home_recipes/domain.dart';
 import 'package:home_recipes/editor_view.dart';
+import 'package:home_recipes/ingredient_quantity.dart';
 import 'package:home_recipes/nutrition.dart';
 import 'package:home_recipes/nutrition_view.dart';
+import 'package:home_recipes/portion_view.dart';
 import 'package:home_recipes/presets.dart';
 import 'package:home_recipes/store.dart';
+import 'package:home_recipes/today_view.dart';
 import 'package:home_recipes/ui.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -38,6 +41,7 @@ void main() {
 
     await tap('写一步');
     expect(find.text('添加我的选项'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
     await tap('称净重');
     await tap('保存步骤');
     await tap('写一步');
@@ -48,7 +52,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('桌面可以在人均和整桌营养之间切换', (tester) async {
+  testWidgets('桌面分别显示本餐和当日已记录值', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1240, 850);
     addTearDown(tester.view.resetPhysicalSize);
@@ -56,33 +60,174 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: recipeTheme(),
-        home: const Scaffold(
-          body: Center(
-            child: SizedBox(
-              width: 400,
-              child: NutritionPanel(
-                recipes: [
-                  Recipe(
-                    id: 'test',
-                    name: '鸡蛋',
-                    course: Course.main,
-                    servings: 2,
-                    minutes: 10,
-                    ingredients: ['鸡蛋 100 克'],
-                    steps: [],
-                  ),
-                ],
-                servings: 2,
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Center(
+              child: SizedBox(
+                width: 400,
+                child: NutritionPanel(
+                  estimate: estimateNutrition(const [
+                    Recipe(
+                      id: 'test',
+                      name: '鸡蛋',
+                      course: Course.main,
+                      servings: 2,
+                      minutes: 10,
+                      ingredients: ['鸡蛋 100 克'],
+                      steps: [],
+                    ),
+                  ]),
+                  servings: 2,
+                  today: const {'energy': 400},
+                  targets: dailyReferences,
+                  dayLabel: '今日',
+                ),
               ),
             ),
           ),
         ),
       ),
     );
-    expect(find.text('热量 71.5 千卡'), findsOneWidget);
-    await tester.tap(find.text('整桌'));
+    expect(find.text('本餐 71.5 千卡 · 4%'), findsOneWidget);
+    expect(find.text('今日已记 400 / 2000 千卡 · 20%'), findsOneWidget);
+    final fills = tester
+        .widgetList<FractionallySizedBox>(
+          find.descendant(
+            of: find.byType(NutritionPanel),
+            matching: find.byType(FractionallySizedBox),
+          ),
+        )
+        .take(2)
+        .toList();
+    expect(fills[0].widthFactor, closeTo(.23575, .00001));
+    expect(fills[1].widthFactor, closeTo(.20, .00001));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('改一个食材的数值会换算全锅，并显示原量', (tester) async {
+    const recipe = Recipe(
+      id: 'r',
+      name: '鸡蛋番茄',
+      course: Course.main,
+      servings: 2,
+      minutes: 10,
+      ingredients: ['鸡蛋 2 个', '番茄 100 克', '盐适量'],
+      steps: [],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: recipeTheme(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () =>
+                  openPortions(context, recipe, const DishPortion()),
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
-    expect(find.text('热量 143 千卡'), findsOneWidget);
+    await tester.tap(find.text('鸡蛋 2 个'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '4');
+    await tester.tap(find.text('换算'));
+    await tester.pumpAndSettle();
+    expect(find.text('鸡蛋 4 个'), findsOneWidget);
+    expect(find.text('番茄 200 克'), findsOneWidget);
+    expect(find.text('原用量 · 番茄 100 克'), findsOneWidget);
+    expect(find.text('盐适量'), findsOneWidget);
+  });
+
+  test('整锅分两餐，仅各计自己的份量，旧菜单键保持可读', () {
+    const recipe = Recipe(
+      id: 'r',
+      name: '鸡蛋',
+      course: Course.main,
+      servings: 2,
+      minutes: 10,
+      ingredients: ['鸡蛋 100 克'],
+      steps: [],
+    );
+    const date = '2026-12-04';
+    const dinner = Meal(date: date, anchor: '', sides: [], servings: 2);
+    final lunch = Meal(
+      date: date,
+      slot: MealSlot.lunch,
+      anchor: 'r',
+      sides: const [],
+      servings: 2,
+      portions: {'r': DishPortion(scale: 2, leftoverMeal: dinner.key)},
+    );
+    Recipe? lookup(String id) => id == recipe.id ? recipe : null;
+    final restored = Meal.fromJson(
+      lunch.key,
+      jsonDecode(jsonEncode(lunch.toJson())) as Json,
+    );
+    final first = mealDishes(restored, [restored, dinner], lookup).single;
+    final second = mealDishes(dinner, [restored, dinner], lookup).single;
+    expect(first.multiplier, 1);
+    expect(second.multiplier, 1);
+    expect(second.source?.key, lunch.key);
+    final legacy = Meal.fromJson(date, {
+      'anchor': 'r',
+      'sides': [],
+      'servings': 2,
+    });
+    expect(legacy.key, date);
+    expect(legacy.slot, MealSlot.dinner);
+    expect(legacy.loggedNutrition, isNull);
+    expect(loggedNutritionForDay([lunch, dinner], date), isEmpty);
+    expect(
+      loggedNutritionForDay([
+        lunch.copyWith(loggedNutrition: {'energy': 71.5}),
+        dinner.copyWith(loggedNutrition: {'energy': 71.5}),
+      ], date),
+      {'energy': 143.0},
+    );
+    expect(IngredientQuantity.parse('生抽 ½ 小匙')?.display(2), '生抽 1 小匙');
+    expect(IngredientQuantity.parse('盐 1–2 克'), isNull);
+  });
+
+  testWidgets('留餐可直接计入晚餐并在当天累计', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final date = dateKey(DateTime.now());
+    final lunch = Meal(
+      date: date,
+      slot: MealSlot.lunch,
+      anchor: 'r',
+      sides: const [],
+      servings: 2,
+      portions: {'r': DishPortion(scale: 2, leftoverMeal: date)},
+      loggedNutrition: const {'energy': 71.5},
+    );
+    final store = _MealTestStore({lunch.key: lunch});
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: recipeTheme(),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: store,
+            builder: (_, _) => TodayView(store: store, browse: () {}),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('留给这餐'), findsOneWidget);
+    expect(find.text('先选一道想吃的菜'), findsNothing);
+    expect(find.text('本餐 71.5 千卡 · 4%'), findsOneWidget);
+    final record = find.text('本餐已吃 · 计入');
+    await tester.ensureVisible(record);
+    await tester.tap(record);
+    await tester.pumpAndSettle();
+    expect(store.meal(date)?.loggedNutrition?['energy'], 71.5);
+    expect(find.text('今日已记 143 / 2000 千卡 · 7%'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -200,4 +345,34 @@ void main() {
     expect(imported.draft.steps.last.ratio, 1.5);
     expect(imported.warnings, contains('请核对生抽的用量。'));
   });
+}
+
+class _MealTestStore extends RecipeStore {
+  _MealTestStore(this._items);
+  final Map<String, Meal> _items;
+
+  @override
+  List<Recipe> get recipes => const [
+    Recipe(
+      id: 'r',
+      name: '鸡蛋',
+      course: Course.main,
+      servings: 2,
+      minutes: 10,
+      ingredients: ['鸡蛋 100 克'],
+      steps: [],
+    ),
+  ];
+
+  @override
+  Meal? meal(String key) => _items[key];
+
+  @override
+  Iterable<Meal> get meals => _items.values;
+
+  @override
+  Future<void> saveMeal(Meal meal) async {
+    _items[meal.key] = meal;
+    notifyListeners();
+  }
 }

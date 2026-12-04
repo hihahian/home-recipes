@@ -2,7 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import 'cook_view.dart';
 import 'domain.dart';
+import 'ingredient_quantity.dart';
+import 'nutrition.dart';
 import 'nutrition_view.dart';
+import 'portion_view.dart';
 import 'store.dart';
 import 'ui.dart';
 
@@ -17,18 +20,29 @@ class TodayView extends StatefulWidget {
 
 class _TodayViewState extends State<TodayView> {
   DateTime _day = DateUtils.dateOnly(DateTime.now());
+  MealSlot _slot = MealSlot.dinner;
   final _drafts = <String, Meal>{};
   final _headcounts = <String, int>{};
   bool _saving = false;
 
   RecipeStore get _store => widget.store;
   String get _date => dateKey(_day);
-  Meal? get _meal => _drafts[_date] ?? _store.meal(_date);
+  String get _key => _slot.key(_date);
+  Meal? get _meal => _drafts[_key] ?? _store.meal(_key);
+  Meal get _mealOrEmpty =>
+      _meal ??
+      Meal(
+        date: _date,
+        slot: _slot,
+        anchor: '',
+        sides: const [],
+        servings: _servings,
+      );
   List<HouseholdMember> get _atHome =>
       _store.members.where((member) => member.atHome).toList();
   int get _servings =>
-      _headcounts[_date] ??
       _meal?.servings ??
+      _headcounts[_key] ??
       (_atHome.isEmpty ? _store.tastes.servings : _atHome.length.clamp(1, 30));
 
   List<String> _warnings(Recipe recipe) =>
@@ -72,12 +86,15 @@ class _TodayViewState extends State<TodayView> {
       if (choices.isNotEmpty) suggestions.add(choices.first.id);
       if (suggestions.length == 2) break;
     }
+    final previous = _mealOrEmpty;
     setState(
-      () => _drafts[_date] = Meal(
-        date: _date,
+      () => _drafts[_key] = previous.copyWith(
         anchor: recipe.id,
         sides: suggestions,
-        servings: _servings,
+        portions: {
+          for (final id in [recipe.id, ...suggestions])
+            id: ?previous.portions[id],
+        },
       ),
     );
   }
@@ -107,7 +124,7 @@ class _TodayViewState extends State<TodayView> {
       ...others,
     ], warnings: _warnings);
     if (choice != null && mounted) {
-      setState(() => _drafts[meal.date] = meal.withSide(index, choice.id));
+      setState(() => _drafts[meal.key] = meal.withSide(index, choice.id));
     }
   }
 
@@ -120,11 +137,8 @@ class _TodayViewState extends State<TodayView> {
     );
     if (choice != null && mounted) {
       setState(
-        () => _drafts[meal.date] = Meal(
-          date: meal.date,
-          anchor: meal.anchor,
+        () => _drafts[meal.key] = meal.copyWith(
           sides: [...meal.sides, choice.id],
-          servings: meal.servings,
         ),
       );
     }
@@ -133,27 +147,23 @@ class _TodayViewState extends State<TodayView> {
   void _changeServings(int count) {
     final meal = _meal;
     setState(() {
-      _headcounts[_date] = count;
+      _headcounts[_key] = count;
       if (meal != null) {
-        _drafts[_date] = Meal(
-          date: meal.date,
-          anchor: meal.anchor,
-          sides: meal.sides,
-          servings: count,
-        );
+        _drafts[_key] = meal.copyWith(servings: count);
       }
     });
   }
 
-  Future<void> _save(Meal meal) async {
+  Future<void> _save(Meal meal, {String message = '菜单已保存'}) async {
+    final previousDraft = _drafts[meal.key];
     setState(() => _saving = true);
     try {
       await _store.saveMeal(meal);
       if (!mounted) return;
-      if (identical(_drafts[meal.date], meal)) {
-        setState(() => _drafts.remove(meal.date));
+      if (identical(_drafts[meal.key], previousDraft)) {
+        setState(() => _drafts.remove(meal.key));
       }
-      notice(context, '菜单已保存');
+      notice(context, message);
     } catch (_) {
       if (mounted) notice(context, '保存失败，请检查设备可用空间后重试。');
     } finally {
@@ -161,9 +171,76 @@ class _TodayViewState extends State<TodayView> {
     }
   }
 
+  Map<String, String> get _destinations {
+    final tomorrow = dateKey(DateTime(_day.year, _day.month, _day.day + 1));
+    return {
+      for (final slot in MealSlot.values.skip(_slot.index + 1))
+        slot.key(_date): '当天${slot.label}',
+      for (final slot in MealSlot.values) slot.key(tomorrow): '次日${slot.label}',
+    };
+  }
+
+  Future<void> _editPortion(Meal meal, Recipe recipe) async {
+    final result = await openPortions(
+      context,
+      recipe,
+      meal.portion(recipe.id),
+      diners: meal.servings,
+      destinations: _destinations,
+    );
+    if (result != null && mounted) {
+      setState(
+        () => _drafts[meal.key] = meal.copyWith(
+          portions: {...meal.portions, recipe.id: result},
+        ),
+      );
+    }
+  }
+
+  String _portionText(Meal meal, Recipe recipe) {
+    final portion = meal.portion(recipe.id);
+    final batch = recipe.servings * portion.scale;
+    final used = batch * portion.servedFraction(meal.servings, recipe);
+    final unserved = batch - used;
+    final destination = _destinations[portion.leftoverMeal];
+    return [
+      '本餐 ${quantityText(used)} / ${quantityText(batch)} 份',
+      if (unserved > 0)
+        '余 ${quantityText(unserved)} 份${destination == null ? '' : '留给$destination'}',
+    ].join(' · ');
+  }
+
+  void _record(Meal meal, MealNutrition estimate, {bool remove = false}) {
+    final updated = meal.copyWith(
+      loggedNutrition: {
+        for (final nutrient in Nutrient.values)
+          nutrient.name: ?estimate.perPerson(nutrient, meal.servings),
+      },
+      clearLog: remove,
+    );
+    _save(updated, message: remove ? '已取消计入这餐' : '本餐已计入当天饮食');
+  }
+
+  Future<void> _targets() async {
+    final result = await editNutritionTargets(
+      context,
+      _store.nutritionTargets ?? dailyReferences,
+    );
+    if (result == null || !mounted) return;
+    try {
+      await _store.saveNutritionTargets(result);
+    } catch (_) {
+      if (mounted) notice(context, '保存每日参考值失败');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final meal = _meal;
+    final current = _mealOrEmpty;
+    final saved = _store.meals.toList();
+    final planned = mealDishes(current, saved, _store.recipe).toList();
+    final leftovers = planned.where((entry) => entry.source != null).toList();
     final suggested = _rank(course: Course.main);
     final isNewList = _store.tastes.likes.isEmpty && _store.favorites.isEmpty;
     final featured = isNewList
@@ -181,11 +258,32 @@ class _TodayViewState extends State<TodayView> {
             caption: strings.formatFullDate(_day),
             trailing: _dateControls(),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
+          SegmentedButton<MealSlot>(
+            segments: [
+              for (final slot in MealSlot.values)
+                ButtonSegment(value: slot, label: Text(slot.label)),
+            ],
+            selected: {_slot},
+            onSelectionChanged: (value) => setState(() => _slot = value.single),
+          ),
+          const SizedBox(height: 20),
           LayoutBuilder(
             builder: (context, limits) {
-              final dishes = meal == null ? _startingPoint(first) : _menu(meal);
-              final prefs = _mealSettings(meal);
+              final hasMenu = meal != null && meal.anchor.isNotEmpty;
+              final dishes = Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (leftovers.isNotEmpty)
+                    _leftovers(leftovers, canAdd: !hasMenu),
+                  if (hasMenu) ...[
+                    if (leftovers.isNotEmpty) const SizedBox(height: 16),
+                    _menu(meal),
+                  ] else if (leftovers.isEmpty)
+                    _startingPoint(first),
+                ],
+              );
+              final prefs = _mealSettings(meal, current, saved, planned);
               return limits.maxWidth >= 850
                   ? Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -205,6 +303,31 @@ class _TodayViewState extends State<TodayView> {
       ),
     );
   }
+
+  Widget _leftovers(List<MealDish> dishes, {required bool canAdd}) => Panel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('留给这餐', style: Theme.of(context).textTheme.titleLarge),
+        for (final dish in dishes)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.inventory_2_outlined),
+            title: Text(dish.recipe?.name ?? '已删除的菜谱'),
+            subtitle: Text(
+              '${dish.source!.date == _date ? '当天' : dish.source!.date}${dish.source!.slot.label}留餐'
+              ' · ${quantityText((dish.recipe?.servings ?? 0) * dish.multiplier)} 份',
+            ),
+          ),
+        if (canAdd)
+          OutlinedButton.icon(
+            onPressed: _pickAnchor,
+            icon: const Icon(Icons.add),
+            label: const Text('再加做一道'),
+          ),
+      ],
+    ),
+  );
 
   Widget _dateControls() => Row(
     mainAxisSize: MainAxisSize.min,
@@ -340,6 +463,11 @@ class _TodayViewState extends State<TodayView> {
               Text(chosen?.summary ?? '请重新选择这顿饭的第一道菜。'),
               if (chosen != null && _warnings(chosen).isNotEmpty)
                 _WarningLabel(_warnings(chosen)),
+              if (chosen != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(_portionText(meal, chosen)),
+                ),
               const SizedBox(height: 14),
               Wrap(
                 runSpacing: 8,
@@ -348,14 +476,23 @@ class _TodayViewState extends State<TodayView> {
                   if (chosen != null)
                     FilledButton.icon(
                       icon: const Icon(Icons.play_arrow_rounded),
-                      onPressed: () =>
-                          openCooking(context, chosen, store: _store),
+                      onPressed: () => openCooking(
+                        context,
+                        chosen,
+                        store: _store,
+                        menuScale: meal.portion(chosen.id).scale,
+                      ),
                       label: const Text('打开做法'),
                     ),
                   OutlinedButton(
                     onPressed: _pickAnchor,
                     child: const Text('重选第一道'),
                   ),
+                  if (chosen != null)
+                    OutlinedButton(
+                      onPressed: () => _editPortion(meal, chosen),
+                      child: const Text('用量与留餐'),
+                    ),
                 ],
               ),
             ],
@@ -393,41 +530,58 @@ class _TodayViewState extends State<TodayView> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(side?.summary ?? '可换成另一道菜'),
+          if (side != null) Text(_portionText(meal, side)),
           if (side != null && _warnings(side).isNotEmpty)
             _WarningLabel(_warnings(side)),
         ],
       ),
       onTap: side == null
           ? null
-          : () => openCooking(context, side, store: _store),
+          : () => openCooking(
+              context,
+              side,
+              store: _store,
+              menuScale: meal.portion(side.id).scale,
+            ),
       trailing: PopupMenuButton<String>(
         tooltip: '搭配选项',
         onSelected: (action) {
           if (action == 'replace') {
             _replace(meal, index);
+          } else if (action == 'portions' && side != null) {
+            _editPortion(meal, side);
           } else {
             setState(
-              () => _drafts[meal.date] = Meal(
-                date: meal.date,
-                anchor: meal.anchor,
-                servings: meal.servings,
+              () => _drafts[meal.key] = meal.copyWith(
                 sides: [...meal.sides]..removeAt(index),
+                portions: {...meal.portions}..remove(meal.sides[index]),
               ),
             );
           }
         },
-        itemBuilder: (_) => const [
-          PopupMenuItem(value: 'replace', child: Text('换一道')),
-          PopupMenuItem(value: 'remove', child: Text('移除搭配')),
+        itemBuilder: (_) => [
+          if (side != null)
+            const PopupMenuItem(value: 'portions', child: Text('用量与留餐')),
+          const PopupMenuItem(value: 'replace', child: Text('换一道')),
+          const PopupMenuItem(value: 'remove', child: Text('移除搭配')),
         ],
       ),
     );
   }
 
-  Widget _mealSettings(Meal? meal) {
-    final isDraft = _drafts.containsKey(_date);
-    final ids = meal == null ? const <String>[] : [meal.anchor, ...meal.sides];
-    final recipes = ids.map(_store.recipe).whereType<Recipe>().toList();
+  Widget _mealSettings(
+    Meal? meal,
+    Meal current,
+    List<Meal> saved,
+    List<MealDish> dishes,
+  ) {
+    final isDraft = _drafts.containsKey(_key);
+    final estimate = estimatePortions([
+      for (final dish in dishes)
+        if (dish.recipe case final recipe?)
+          (recipe: recipe, multiplier: dish.multiplier),
+    ]);
+    final today = loggedNutritionForDay(saved, _date);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -435,7 +589,7 @@ class _TodayViewState extends State<TodayView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('这顿饭', style: Theme.of(context).textTheme.titleLarge),
+              Text(_slot.label, style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 14),
               Wrap(
                 spacing: 10,
@@ -494,12 +648,23 @@ class _TodayViewState extends State<TodayView> {
             ],
           ),
         ),
-        if (meal != null) ...[
+        if (meal != null || dishes.isNotEmpty || today.isNotEmpty) ...[
           const SizedBox(height: 16),
           NutritionPanel(
-            recipes: recipes,
-            servings: _servings,
-            missingDishes: ids.length - recipes.length,
+            estimate: estimate,
+            servings: current.servings,
+            today: today,
+            logged: current.loggedNutrition,
+            targets: _store.nutritionTargets ?? dailyReferences,
+            dayLabel: DateUtils.isSameDay(_day, DateTime.now()) ? '今日' : '当天',
+            onTargets: _targets,
+            onRecord: _saving || estimate.knownIngredients == 0
+                ? null
+                : () => _record(current, estimate),
+            onClear: _saving || current.loggedNutrition == null
+                ? null
+                : () => _record(current, estimate, remove: true),
+            missingDishes: dishes.where((dish) => dish.recipe == null).length,
           ),
         ],
       ],
