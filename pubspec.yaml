@@ -1,0 +1,25 @@
+name: home_recipes
+description: 我家的菜谱
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: '>=3.14.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_secure_storage: ^10.0.0
+  http: ^1.3.0
+  material_ui: ^1.12.0
+  shared_preferences: ^2.5.3
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/fonts/OFL.txt
+  fonts:
+    - family: Recipe Sans
+      fonts:
+        - asset: assets/fonts/NotoSansSC.ttf

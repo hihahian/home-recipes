@@ -1,0 +1,342 @@
+import 'dart:convert';
+import 'dart:math';
+
+typedef Json = Map<String, dynamic>;
+
+final _random = Random.secure();
+
+String newId() => List.generate(
+  18,
+  (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+).join();
+
+String numberText(num value) =>
+    value == value.round() ? '${value.round()}' : value.toStringAsFixed(1);
+
+enum Course {
+  main('主菜'),
+  vegetable('蔬菜'),
+  staple('主食'),
+  soup('汤');
+
+  const Course(this.label);
+  final String label;
+}
+
+enum StepAction {
+  text('普通步骤'),
+  weigh('称重'),
+  water('按比例加水'),
+  steam('蒸制');
+
+  const StepAction(this.label);
+  final String label;
+}
+
+class RecipeStep {
+  const RecipeStep({
+    required this.id,
+    required this.title,
+    this.instruction = '',
+    this.action = StepAction.text,
+    this.equipment = '',
+    this.heat = '',
+    this.readyWhen = '',
+    this.minutes,
+    this.waterTemperature,
+    this.ratio,
+    this.weightStepId,
+  });
+
+  final String id, title, instruction, equipment, heat, readyWhen;
+  final StepAction action;
+  final int? minutes, waterTemperature;
+  final double? ratio;
+  final String? weightStepId;
+
+  factory RecipeStep.fromJson(Json value) => RecipeStep(
+    id: value['id'] as String,
+    title: value['title'] as String,
+    instruction: value['instruction'] as String? ?? '',
+    action: StepAction.values.byName(value['action'] as String? ?? 'text'),
+    equipment: value['equipment'] as String? ?? '',
+    heat: value['heat'] as String? ?? '',
+    readyWhen: value['readyWhen'] as String? ?? '',
+    minutes: value['minutes'] as int?,
+    waterTemperature: value['waterTemperature'] as int?,
+    ratio: (value['ratio'] as num?)?.toDouble(),
+    weightStepId: value['weightStepId'] as String?,
+  );
+
+  Json toJson() => {
+    'id': id,
+    'title': title,
+    if (instruction.isNotEmpty) 'instruction': instruction,
+    if (action != StepAction.text) 'action': action.name,
+    if (equipment.isNotEmpty) 'equipment': equipment,
+    if (heat.isNotEmpty) 'heat': heat,
+    if (readyWhen.isNotEmpty) 'readyWhen': readyWhen,
+    if (minutes != null) 'minutes': minutes,
+    if (waterTemperature != null) 'waterTemperature': waterTemperature,
+    if (ratio != null) 'ratio': ratio,
+    if (weightStepId != null) 'weightStepId': weightStepId,
+  };
+
+  RecipeStep duplicate() => RecipeStep.fromJson({...toJson(), 'id': newId()});
+
+  Iterable<String> get details sync* {
+    if (equipment.isNotEmpty) yield equipment;
+    if (heat.isNotEmpty) yield heat;
+    if (minutes != null) yield '$minutes 分钟';
+    if (waterTemperature != null) yield '$waterTemperature °C';
+    if (ratio != null) yield '蛋液重量 × ${numberText(ratio!)}';
+  }
+}
+
+class Recipe {
+  const Recipe({
+    required this.id,
+    required this.name,
+    required this.course,
+    required this.servings,
+    required this.minutes,
+    required this.ingredients,
+    required this.steps,
+    this.tags = const [],
+    this.preset = false,
+  });
+
+  final String id, name;
+  final Course course;
+  final int servings, minutes;
+  final List<String> ingredients, tags;
+  final List<RecipeStep> steps;
+  final bool preset;
+
+  factory Recipe.fromJson(String id, Json data) => Recipe(
+    id: id,
+    name: data['name'] as String,
+    course: Course.values.byName(data['course'] as String),
+    servings: data['servings'] as int,
+    minutes: data['minutes'] as int,
+    ingredients: List<String>.from(data['ingredients'] as List),
+    steps: (data['steps'] as List)
+        .map((step) => RecipeStep.fromJson(step as Json))
+        .toList(),
+    tags: List<String>.from(data['tags'] as List? ?? []),
+  );
+
+  Json toJson() => {
+    'name': name,
+    'course': course.name,
+    'servings': servings,
+    'minutes': minutes,
+    'ingredients': ingredients,
+    'steps': steps.map((step) => step.toJson()).toList(),
+    'tags': tags,
+  };
+
+  String get summary => '${course.label} · $minutes 分钟 · $servings 人份';
+}
+
+class Meal {
+  const Meal({
+    required this.date,
+    required this.anchor,
+    required this.sides,
+    required this.servings,
+  });
+  final String date, anchor;
+  final List<String> sides;
+  final int servings;
+
+  factory Meal.fromJson(String date, Json value) => Meal(
+    date: date,
+    anchor: value['anchor'] as String,
+    sides: List<String>.from(value['sides'] as List),
+    servings: value['servings'] as int,
+  );
+
+  Json toJson() => {'anchor': anchor, 'sides': sides, 'servings': servings};
+
+  Meal withSide(int index, String id) => Meal(
+    date: date,
+    anchor: anchor,
+    servings: servings,
+    sides: [...sides]..[index] = id,
+  );
+}
+
+class Tastes {
+  const Tastes({
+    this.servings = 2,
+    this.likes = const [],
+    this.avoids = const [],
+  });
+  final int servings;
+  final List<String> likes, avoids;
+
+  factory Tastes.fromJson(Json data) => Tastes(
+    servings: data['servings'] as int,
+    likes: List<String>.from(data['likes'] as List),
+    avoids: List<String>.from(data['avoids'] as List),
+  );
+
+  Json toJson() => {'servings': servings, 'likes': likes, 'avoids': avoids};
+
+  bool accepts(Recipe recipe) {
+    final content = [
+      recipe.name,
+      ...recipe.ingredients,
+      ...recipe.tags,
+    ].join(' ').toLowerCase();
+    return avoids.every((word) => !content.contains(word.toLowerCase()));
+  }
+}
+
+String dateKey(DateTime date) =>
+    '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+List<Recipe> rankRecipes({
+  required Iterable<Recipe> recipes,
+  required Tastes tastes,
+  required Set<String> favorites,
+  required int servings,
+  Set<String> exclude = const {},
+  Course? course,
+}) {
+  int score(Recipe recipe) {
+    final text = [
+      recipe.name,
+      ...recipe.ingredients,
+      ...recipe.tags,
+    ].join(' ').toLowerCase();
+    final matches = tastes.likes
+        .where((word) => text.contains(word.toLowerCase()))
+        .length;
+    return (favorites.contains(recipe.id) ? 12 : 0) +
+        matches * 7 -
+        (recipe.servings - servings).abs();
+  }
+
+  return recipes
+      .where(
+        (recipe) =>
+            !exclude.contains(recipe.id) &&
+            (course == null || recipe.course == course) &&
+            tastes.accepts(recipe),
+      )
+      .toList()
+    ..sort(
+      (a, b) => score(b).compareTo(score(a)) == 0
+          ? a.minutes.compareTo(b.minutes)
+          : score(b).compareTo(score(a)),
+    );
+}
+
+const schemaVersion = 1;
+
+class Record {
+  const Record({required this.rev, this.data, this.conflictOf});
+  final String rev;
+  final Json? data;
+  final String? conflictOf;
+
+  factory Record.fromJson(Json value) => Record(
+    rev: value['rev'] as String,
+    data: value['data'] as Json?,
+    conflictOf: value['conflictOf'] as String?,
+  );
+
+  Json toJson() => {
+    'rev': rev,
+    'data': data,
+    if (conflictOf != null) 'conflictOf': conflictOf,
+  };
+}
+
+class Snapshot {
+  const Snapshot([this.records = const {}]);
+  final Map<String, Record> records;
+
+  factory Snapshot.fromJson(Json value) {
+    if (value['schema'] != schemaVersion || value['records'] is! Json) {
+      throw const FormatException('菜谱数据版本不兼容');
+    }
+    return Snapshot(
+      (value['records'] as Json).map((key, value) {
+        final record = Record.fromJson(value as Json);
+        final data = record.data;
+        if (data != null) {
+          final original = record.conflictOf ?? key;
+          if (original.startsWith('recipe/')) {
+            Recipe.fromJson(original.substring(7), data);
+          }
+          if (original.startsWith('meal/')) {
+            Meal.fromJson(original.substring(5), data);
+          }
+          if (original == 'tastes') Tastes.fromJson(data);
+          if (original.startsWith('favorite/') && data['value'] is! bool) {
+            throw const FormatException('收藏数据无效');
+          }
+        }
+        return MapEntry(key, record);
+      }),
+    );
+  }
+
+  Json toJson() => {
+    'schema': schemaVersion,
+    'records': records.map((key, value) => MapEntry(key, value.toJson())),
+  };
+
+  Snapshot set(String id, Json? data) =>
+      Snapshot({...records, id: Record(rev: newId(), data: data)});
+
+  bool sameRevisions(Snapshot other) =>
+      records.length == other.records.length &&
+      records.entries.every(
+        (entry) => other.records[entry.key]?.rev == entry.value.rev,
+      );
+}
+
+Snapshot mergeSnapshots({
+  required Snapshot base,
+  required Snapshot local,
+  required Snapshot remote,
+}) {
+  final merged = <String, Record>{};
+  final conflicts = <String, Record>{};
+  for (final id in {
+    ...base.records.keys,
+    ...local.records.keys,
+    ...remote.records.keys,
+  }) {
+    final before = base.records[id];
+    final here = local.records[id];
+    final there = remote.records[id];
+    if (here == null) {
+      if (there != null) merged[id] = there;
+    } else if (there == null) {
+      merged[id] = here;
+    } else if (here.rev == there.rev || there.rev == before?.rev) {
+      merged[id] = here;
+    } else if (here.rev == before?.rev ||
+        jsonEncode(here.data) == jsonEncode(there.data)) {
+      merged[id] = there;
+    } else {
+      merged[id] = there;
+      final conflictId = 'conflict/$id/${here.rev}';
+      if (here.conflictOf == null &&
+          !remote.records.containsKey(conflictId) &&
+          !local.records.containsKey(conflictId)) {
+        conflicts[conflictId] = Record(
+          rev: here.rev,
+          data: here.data,
+          conflictOf: id,
+        );
+      }
+    }
+  }
+  return Snapshot({...merged, ...conflicts});
+}

@@ -1,0 +1,157 @@
+name: 打包与发布菜谱
+
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recipes-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    env:
+      FLUTTER_VERSION: '3.50.1'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      WEB_BASE_HREF: ${{ vars.WEB_BASE_HREF }}
+      DEPLOY_PAGES: ${{ vars.DEPLOY_GITHUB_PAGES }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: 获取 Flutter 官方 SDK
+        shell: bash
+        run: |
+          base=https://storage.googleapis.com/flutter_infra_release/releases
+          curl -fsS --retry 3 "$base/releases_linux.json" -o "$RUNNER_TEMP/flutter-releases.json"
+          read -r archive digest < <(jq -r --arg archive "stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" \
+            '.releases[] | select(.channel == "stable" and .archive == $archive) | [.archive, .sha256] | @tsv' \
+            "$RUNNER_TEMP/flutter-releases.json" | head -n 1)
+          curl -fsS --retry 3 "$base/$archive" -o "$RUNNER_TEMP/flutter.tar.xz"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/flutter.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: 检查代码与同步逻辑
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: 读取版本
+        id: version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version: \([0-9]\+\.[0-9]\+\.[0-9]\+\)+\([0-9]\+\)$/\1/p' pubspec.yaml)"
+          build="$(sed -n 's/^version: [0-9.]\++\([0-9]\+\)$/\1/p' pubspec.yaml)"
+          test -n "$version" && test -n "$build"
+          tag="v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "The tag must match pubspec.yaml version ($tag)." >&2
+            exit 1
+          fi
+          printf 'name=%s\nbuild=%s\ntag=%s\n' "$version" "$build" "$tag" >> "$GITHUB_OUTPUT"
+      - name: 构建 Web
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+          BUILD: ${{ steps.version.outputs.build }}
+        shell: bash
+        run: |
+          base="${WEB_BASE_HREF:-/}"
+          if [[ "$DEPLOY_PAGES" == 'true' && -z "$WEB_BASE_HREF" && "${GITHUB_REPOSITORY##*/}" != *.github.io ]]; then
+            base="/${GITHUB_REPOSITORY##*/}/"
+          fi
+          flutter build web --release --no-pub --web-content-hash --no-web-resources-cdn --base-href "$base" \
+            --dart-define="APP_VERSION=$VERSION" --dart-define="APP_BUILD=$BUILD"
+      - uses: actions/upload-pages-artifact@v4
+        if: github.ref_type == 'tag' && vars.DEPLOY_GITHUB_PAGES == 'true'
+        with:
+          path: build/web
+      - uses: actions/setup-java@v4
+        if: github.ref_type == 'tag'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: 构建签名 APK
+        if: github.ref_type == 'tag'
+        env:
+          ANDROID_STORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.name }}
+          BUILD: ${{ steps.version.outputs.build }}
+        shell: bash
+        run: |
+          set -eu
+          : "${ANDROID_STORE_BASE64:?Missing Android signing keystore}"
+          : "${ANDROID_STORE_PASSWORD:?Missing Android store password}"
+          : "${ANDROID_KEY_ALIAS:?Missing Android key alias}"
+          : "${ANDROID_KEY_PASSWORD:?Missing Android key password}"
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/home-recipes.jks"
+          umask 077
+          trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_STORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_STORE_BASE64
+          chmod +x android/gradlew
+          flutter build apk --release --no-pub --dart-define="GITHUB_REPO=$GITHUB_REPOSITORY" \
+            --dart-define="APP_VERSION=$VERSION" --dart-define="APP_BUILD=$BUILD"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          "$apksigner" verify build/app/outputs/flutter-apk/app-release.apk
+          mkdir -p "$RUNNER_TEMP/recipe-release"
+          cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/recipe-release/home-recipes.apk"
+          SHA="$(sha256sum "$RUNNER_TEMP/recipe-release/home-recipes.apk" | cut -d ' ' -f 1)"
+          jq -cn --arg version "$VERSION" --argjson number "$BUILD" --arg sha "$SHA" \
+            '{version: $version, build_number: $number, sha256: $sha}' > "$RUNNER_TEMP/recipe-release/home-recipes-update.json"
+          (cd build/web && zip -qr "$RUNNER_TEMP/recipe-release/home-recipes-web.zip" .)
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: home-recipes-release
+          path: ${{ runner.temp }}/recipe-release
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: home-recipes-release
+          path: release
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+        shell: bash
+        run: |
+          current="$(jq -r .build_number release/home-recipes-update.json)"
+          if gh release download --repo "$GITHUB_REPOSITORY" --pattern home-recipes-update.json --dir previous 2>/dev/null; then
+            previous="$(jq -r .build_number previous/home-recipes-update.json)"
+            if (( current <= previous )); then
+              echo 'Increase the Android build number before publishing.' >&2
+              exit 1
+            fi
+          fi
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            release/home-recipes.apk release/home-recipes-update.json release/home-recipes-web.zip
+
+  pages:
+    if: github.ref_type == 'tag' && vars.DEPLOY_GITHUB_PAGES == 'true'
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deploy
