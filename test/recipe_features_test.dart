@@ -141,6 +141,162 @@ void main() {
     expect(find.text('盐适量'), findsOneWidget);
   });
 
+  testWidgets('已保存的红烧牛排骨可以从主料调整整锅', (tester) async {
+    const recipe = Recipe(
+      id: 'short-ribs',
+      name: '红烧牛排骨',
+      course: Course.main,
+      servings: 6,
+      minutes: 60,
+      ingredients: [
+        '牛排骨 2斤',
+        '姜片 焯水用，用量原文未注明',
+        '料酒 焯水用，用量原文未注明',
+        '冰糖 30克',
+        '生抽 2匙',
+        '蚝油 1匙',
+        '老抽 半匙',
+        '豆瓣酱 1匙',
+      ],
+      steps: [],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: recipeTheme(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () =>
+                  openPortions(context, recipe, const DishPortion()),
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('牛排骨 2斤'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '1');
+    await tester.tap(find.text('换算'));
+    await tester.pumpAndSettle();
+    for (final label in [
+      '牛排骨 1斤',
+      '冰糖 15克',
+      '生抽 1匙',
+      '蚝油 0.5匙',
+      '老抽 0.25匙',
+      '豆瓣酱 0.5匙',
+      '原用量 · 牛排骨 2斤',
+      '原用量 · 老抽 半匙',
+      '姜片 焯水用，用量原文未注明',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+  });
+
+  test('中文常用单位和分数可以缩放，范围及多个候选保留人工核对', () {
+    const examples = <String, double>{
+      '牛排骨 ２斤': 2,
+      '牛排骨一斤半': 1.5,
+      '五百克牛排骨': 500,
+      '黄酒 一两': 1,
+      '老抽半匙': .5,
+      '生抽 两大勺': 2,
+      '冰糖 三十克': 30,
+      '米醋 1又1/2勺': 1.5,
+      '香油 一又四分之三小匙': 1.75,
+      '油 1 / 2 汤匙': .5,
+    };
+    for (final item in examples.entries) {
+      expect(
+        IngredientQuantity.parse(item.key)?.value,
+        item.value,
+        reason: item.key,
+      );
+    }
+    for (final raw in [
+      '姜片少许',
+      '生抽1～2匙',
+      '生抽一到两匙',
+      '生抽 1 ~ 2 小匙',
+      '生抽 1 小匙至 2 小匙',
+      '盐2克/3克',
+      '盐 1/2/3克',
+      '盐 1 / 2 / 3克',
+      '盐1/0克',
+      '糖2克以上',
+      '食材一百二克',
+    ]) {
+      expect(IngredientQuantity.parse(raw), isNull, reason: raw);
+    }
+  });
+
+  test('导入保留原单位和不定量，份数须能对应原文', () {
+    final extracted = {
+      'name': '红烧牛排骨',
+      'course': 'main',
+      'servings': 6,
+      'servings_quote': '牛排骨2斤',
+      'ingredients': [
+        {'name': '牛排骨', 'raw_quantity': '2斤'},
+        {'name': '老抽', 'raw_quantity': '半匙'},
+        {'name': '姜片', 'raw_quantity': null, 'remark': '焯水用'},
+        {'name': '盐', 'raw_quantity': '1到2克'},
+        {'name': '料酒', 'amount': '2匙', 'unit': '匙'},
+      ],
+    };
+    final imported = ImportedRecipe.fromJson(extracted, createRecipe: false);
+    expect(imported.draft.servings, 0);
+    expect(imported.draft.ingredients, [
+      '牛排骨 2斤',
+      '老抽 半匙',
+      '姜片 焯水用',
+      '盐 1到2克',
+      '料酒 2匙',
+    ]);
+    expect(imported.warnings, contains('请核对姜片的用量。'));
+    expect(
+      imported.warnings.any((warning) => warning.contains('1到2克')),
+      isTrue,
+    );
+    expect(imported.warnings.any((warning) => warning.contains('半匙')), isFalse);
+    final quote = {...extracted, 'servings_quote': '供六人食用'};
+    expect(
+      ImportedRecipe.fromJson(
+        quote,
+        createRecipe: false,
+        sourceText: '供六人食用，牛排骨2斤',
+      ).draft.servings,
+      6,
+    );
+    expect(
+      ImportedRecipe.fromJson(
+        quote,
+        createRecipe: false,
+        sourceText: '牛排骨2斤',
+      ).draft.servings,
+      0,
+    );
+  });
+
+  test('市斤可转换为重量，普通匙不猜大小', () {
+    const recipe = Recipe(
+      id: 'mass',
+      name: '示例',
+      course: Course.main,
+      servings: 2,
+      minutes: 10,
+      ingredients: ['番茄 1斤', '生抽 2匙'],
+      steps: [],
+    );
+    final estimate = estimateNutrition([recipe]);
+    expect(estimate.knownIngredients, 1);
+    expect(estimate.totals[Nutrient.energy], 90);
+    expect(estimate.incomplete.single, contains('生抽 2匙'));
+  });
+
   test('整锅分两餐，仅各计自己的份量，旧菜单键保持可读', () {
     const recipe = Recipe(
       id: 'r',

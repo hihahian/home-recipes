@@ -6,10 +6,10 @@ import 'package:http/http.dart' as http;
 
 class AppUpdates extends ChangeNotifier {
   static const _repo = String.fromEnvironment('GITHUB_REPO');
-  static const _build = int.fromEnvironment('APP_BUILD', defaultValue: 4);
+  static const _build = int.fromEnvironment('APP_BUILD', defaultValue: 5);
   static const version = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '0.3.0',
+    defaultValue: '0.3.1',
   );
   static const _installer = MethodChannel(
     'app.homekitchen.home_recipes/updates',

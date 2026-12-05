@@ -170,15 +170,24 @@ MealNutrition estimatePortions(Iterable<NutritionDish> dishes) {
           )
           .firstOrNull;
       final unit = quantity?.unit.toLowerCase();
-      final factor = switch (unit) {
+      final weightUnit = switch (unit) {
         '克' || 'g' => 1.0,
         '千克' || '公斤' || 'kg' => 1000.0,
-        '汤匙' => match?.$2.gramsPerUnit['大匙'],
-        '茶匙' => match?.$2.gramsPerUnit['小匙'],
-        'ml' => match?.$2.gramsPerUnit['毫升'],
-        _ => match?.$2.gramsPerUnit[unit],
+        '斤' || '市斤' => 500.0,
+        '两' || '市两' => 50.0,
+        '毫克' || 'mg' => .001,
+        _ => null,
       };
-      if (match == null || value == null || factor == null) {
+      final factor =
+          weightUnit ??
+          switch (unit) {
+            '汤匙' || '汤勺' || '大勺' || 'tbsp' => match?.$2.gramsPerUnit['大匙'],
+            '茶匙' || '茶勺' || '小勺' || 'tsp' => match?.$2.gramsPerUnit['小匙'],
+            'ml' => match?.$2.gramsPerUnit['毫升'],
+            '升' || 'l' => (match?.$2.gramsPerUnit['毫升'] ?? 0) * 1000,
+            _ => match?.$2.gramsPerUnit[unit],
+          };
+      if (match == null || value == null || factor == null || factor == 0) {
         incomplete.add('${recipe.name} · $raw');
         continue;
       }
@@ -191,7 +200,7 @@ MealNutrition estimatePortions(Iterable<NutritionDish> dishes) {
       known++;
       sources.add(food.id);
       if (food.approximatedAs.isNotEmpty) approximate.add(food.approximatedAs);
-      if (!{'克', 'g', 'kg', '公斤', '千克'}.contains(unit)) {
+      if (weightUnit == null) {
         approximate.add('按个、根、匙等常用份量估算重量');
       }
       for (final nutrient in Nutrient.values) {

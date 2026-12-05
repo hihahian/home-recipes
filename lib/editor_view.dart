@@ -293,7 +293,7 @@ class _RecipeEditorState extends State<RecipeEditor> {
         decoration: const InputDecoration(
           labelText: '食材及用量',
           hintText: '每行一种食材，例如 鸡蛋 2 个',
-          helperText: '填写克数或常用量词，方便估算营养。',
+          helperText: '每行一种，例如 牛排骨 2斤、老抽 半匙。',
         ),
       ),
       const SizedBox(height: 12),

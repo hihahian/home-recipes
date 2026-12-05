@@ -53,6 +53,7 @@ class _PortionPageState extends State<_PortionPage> {
       context: context,
       builder: (_) => _AmountDialog(
         original: ingredient.value,
+        originalText: ingredient.original,
         current: ingredient.value * _scale,
         unit: ingredient.unit,
       ),
@@ -108,7 +109,7 @@ class _PortionPageState extends State<_PortionPage> {
             ),
             const SizedBox(height: 20),
             Text('食材及用量', style: Theme.of(context).textTheme.titleLarge),
-            const Text('点任一有明确用量的食材，其他用量一起按比例换算。'),
+            const Text('点任一有明确用量的食材，其他明确用量一起按比例换算。'),
             for (final line in recipe.ingredients)
               if (IngredientQuantity.parse(line) case final amount?)
                 ListTile(
@@ -122,7 +123,7 @@ class _PortionPageState extends State<_PortionPage> {
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(line),
-                  subtitle: const Text('按原文处理'),
+                  subtitle: const Text('请在菜谱里核对用量'),
                 ),
             if (widget.diners case final diners?) ...[
               const SizedBox(height: 24),
@@ -175,11 +176,12 @@ class _PortionPageState extends State<_PortionPage> {
 class _AmountDialog extends StatefulWidget {
   const _AmountDialog({
     required this.original,
+    required this.originalText,
     required this.current,
     required this.unit,
   });
   final double original, current;
-  final String unit;
+  final String unit, originalText;
 
   @override
   State<_AmountDialog> createState() => _AmountDialogState();
@@ -199,13 +201,13 @@ class _AmountDialogState extends State<_AmountDialog> {
 
   void _save() {
     if (_form.currentState!.validate()) {
-      Navigator.pop(context, double.parse(_amount.text.trim()));
+      Navigator.pop(context, readIngredientAmount(_amount.text)!);
     }
   }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('原用量 ${quantityText(widget.original)} ${widget.unit}'),
+    title: Text('原用量 ${widget.originalText}'),
     content: Form(
       key: _form,
       child: TextFormField(
@@ -214,7 +216,7 @@ class _AmountDialogState extends State<_AmountDialog> {
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: InputDecoration(labelText: '新用量', suffixText: widget.unit),
         validator: (text) {
-          final value = double.tryParse(text?.trim() ?? '');
+          final value = readIngredientAmount(text ?? '');
           final scale = (value ?? 0) / widget.original;
           return scale.isFinite && scale >= .05 && scale <= 20
               ? null
